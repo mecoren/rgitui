@@ -227,6 +227,9 @@ pub struct CommitPanel {
     regenerate_menu_open: bool,
     focus_handle: FocusHandle,
     co_authors: Vec<CoAuthor>,
+    /// The identity git will commit as, shown above the co-authors.
+    user_name: Option<String>,
+    user_email: Option<String>,
     adding_co_author: bool,
     new_author_name: Entity<TextInput>,
     new_author_email: Entity<TextInput>,
@@ -320,6 +323,8 @@ impl CommitPanel {
             regenerate_menu_open: false,
             focus_handle: cx.focus_handle(),
             co_authors: Vec::new(),
+            user_name: None,
+            user_email: None,
             adding_co_author: false,
             new_author_name,
             new_author_email,
@@ -536,6 +541,20 @@ impl CommitPanel {
         }
         self.staged_count = count;
         self.sync_collapse(cx);
+    }
+
+    /// Set the identity git will commit as, shown above the co-authors.
+    pub fn set_user_identity(
+        &mut self,
+        name: Option<String>,
+        email: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.user_name != name || self.user_email != email {
+            self.user_name = name;
+            self.user_email = email;
+            cx.notify();
+        }
     }
 
     pub fn is_ai_generating(&self) -> bool {
@@ -1633,12 +1652,55 @@ impl Render for CommitPanel {
     }
 }
 
+/// `Name <email>` for the identity git will commit as, when git config sets
+/// at least one of them.
+fn identity_label(name: Option<&str>, email: Option<&str>) -> Option<String> {
+    match (name, email) {
+        (Some(name), Some(email)) => Some(format!("{name} <{email}>")),
+        (Some(name), None) => Some(name.to_string()),
+        (None, Some(email)) => Some(email.to_string()),
+        (None, None) => None,
+    }
+}
+
 impl CommitPanel {
-    /// The co-authors section: its header with an Add button, one row per
-    /// co-author, and the inline form while one is being added.
+    /// The co-authors section: the author git commits as, its header with an
+    /// Add button, one row per co-author, and the inline form while one is
+    /// being added.
     fn render_co_authors(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let colors = cx.colors().clone();
-        let mut section = div().v_flex().gap_1().w_full().flex_shrink_0().child(
+        let mut section = div().v_flex().gap_1().w_full().flex_shrink_0();
+
+        // Who the commit will be authored as, directly above the co-authors
+        // that can be added to it.
+        if let Some(identity) =
+            identity_label(self.user_name.as_deref(), self.user_email.as_deref())
+        {
+            section = section.child(
+                div()
+                    .h_flex()
+                    .gap_1p5()
+                    .min_w_0()
+                    .child(
+                        Icon::new(IconName::User)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        Label::new(t!("commit.author"))
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Label::new(identity).size(LabelSize::XSmall).truncate()),
+                    ),
+            );
+        }
+
+        section = section.child(
             div()
                 .h_flex()
                 .w_full()
@@ -1775,6 +1837,20 @@ mod tests {
             ca.trailer(),
             "Co-Authored-By: Alice Smith <alice@example.com>"
         );
+    }
+
+    #[test]
+    fn the_commit_identity_shows_whatever_git_config_sets() {
+        assert_eq!(
+            identity_label(Some("wait"), Some("mecoren@qq.com")),
+            Some("wait <mecoren@qq.com>".to_string())
+        );
+        assert_eq!(identity_label(Some("wait"), None), Some("wait".to_string()));
+        assert_eq!(
+            identity_label(None, Some("mecoren@qq.com")),
+            Some("mecoren@qq.com".to_string())
+        );
+        assert_eq!(identity_label(None, None), None);
     }
 
     #[test]

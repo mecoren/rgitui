@@ -466,6 +466,7 @@ struct RefsSnapshot {
     /// Without status; each refresh attaches the statuses it has.
     worktrees: Vec<WorktreeInfo>,
     default_branch: Option<String>,
+    current_user_name: Option<String>,
     current_user_email: Option<String>,
 }
 
@@ -1387,6 +1388,7 @@ impl RefreshRequest {
             recent_commits,
             has_more_commits,
             default_branch: refs.default_branch.clone(),
+            current_user_name: refs.current_user_name.clone(),
             current_user_email: refs.current_user_email.clone(),
             covered,
         })
@@ -1406,11 +1408,18 @@ fn read_refs(
     let previous_branch = previous_branch(repo, head_branch.as_deref());
     let repo_state = RepoState::from_git2(repo.state());
 
-    // Current user email (for "My Branches" / "My Commits" filtering)
-    let current_user_email = repo
+    // Current user identity (for "My Branches" / "My Commits" filtering and
+    // the commit panel's author row).
+    let (current_user_name, current_user_email) = repo
         .config()
         .ok()
-        .and_then(|cfg| cfg.get_string("user.email").ok());
+        .map(|cfg| {
+            (
+                cfg.get_string("user.name").ok(),
+                cfg.get_string("user.email").ok(),
+            )
+        })
+        .unwrap_or((None, None));
 
     let known_tips: HashMap<git2::Oid, (Option<i64>, Option<String>)> = previous
         .map(|previous| {
@@ -1569,6 +1578,7 @@ fn read_refs(
         stashes,
         worktrees,
         default_branch,
+        current_user_name,
         current_user_email,
     })
 }

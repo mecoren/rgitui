@@ -349,8 +349,10 @@ pub struct RefreshData {
     /// The remote default branch (e.g. "main", "master"), detected from
     /// `refs/remotes/origin/HEAD` symbolic target. `None` if not set.
     pub default_branch: Option<String>,
-    /// Current Git user email, read from repo config then global config.
-    /// Used for "My Branches" / "My Commits" filtering.
+    /// Current Git user name and email, read from repo config then global
+    /// config. The email drives "My Branches" / "My Commits" filtering; both
+    /// are shown in the commit panel.
+    pub current_user_name: Option<String>,
     pub current_user_email: Option<String>,
     /// The changes this refresh took responsibility for. A result that is
     /// thrown away as stale hands them back, so the next refresh reads them.
@@ -416,8 +418,10 @@ pub struct GitProject {
     /// Each worktree's commits ahead of and behind the trunk, by path, with
     /// the HEAD they were counted at. Filled in by the deferred graph pass.
     worktree_divergence: std::collections::HashMap<PathBuf, (git2::Oid, usize, usize)>,
-    /// Current Git user email, read from repo config then global config.
-    /// Used for "My Branches" / "My Commits" filtering.
+    /// Current Git user name and email, read from repo config then global
+    /// config. The email drives "My Branches" / "My Commits" filtering; both
+    /// are shown in the commit panel.
+    current_user_name: Option<String>,
     current_user_email: Option<String>,
     /// Author filter for "My Commits" — when set, only commits by this author are loaded.
     commit_author_filter: Option<String>,
@@ -498,6 +502,7 @@ impl GitProject {
             cancellable_operations: std::collections::HashMap::new(),
             default_branch: None,
             worktree_divergence: std::collections::HashMap::new(),
+            current_user_name: None,
             current_user_email: None,
             commit_author_filter: None,
             commit_limit: 1000,
@@ -1088,6 +1093,7 @@ impl GitProject {
         self.recent_commits = data.recent_commits;
         self.has_more_commits = data.has_more_commits;
         self.default_branch = data.default_branch;
+        self.current_user_name = data.current_user_name;
         self.current_user_email = data.current_user_email;
         // Reset offset — the full refresh replaces all commits.
         self.commit_offset = self.recent_commits.len();
@@ -1164,6 +1170,11 @@ impl GitProject {
     /// `refs/remotes/origin/HEAD` symbolic reference.
     pub fn default_branch(&self) -> Option<&str> {
         self.default_branch.as_deref()
+    }
+
+    /// The current Git user name, shown in the commit panel.
+    pub fn current_user_name(&self) -> Option<&str> {
+        self.current_user_name.as_deref()
     }
 
     /// The current Git user email, used for "My Branches" / "My Commits" filtering.

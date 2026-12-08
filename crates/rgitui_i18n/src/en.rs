@@ -139,6 +139,7 @@ english_messages! {
     "commit.amend" => "Amend",
     "commit.amend.tooltip" => "Replace the last commit with this message and anything staged",
     "commit.amend_commit" => "Amend Commit",
+    "commit.author" => "Author",
     "commit.clear.tooltip" => "Clear the message",
     "commit.co_author.add" => "Add",
     "commit.co_author.confirm" => "Add co-author",

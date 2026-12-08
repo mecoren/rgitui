@@ -38,6 +38,7 @@
     "clone_dialog.url.placeholder": "仓库链接（例如 https://github.com/user/repo.git）",
     "commit.amend": "修正",
     "commit.amend_commit": "修正提交",
+    "commit.author": "作者",
     "commit.co_author_email.placeholder": "共同作者邮箱…",
     "commit.co_author_name.placeholder": "共同作者姓名…",
     "commit.co_authors": "共同作者",

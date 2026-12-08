@@ -181,13 +181,18 @@ pub(super) fn update_commit_panel_for_active_worktree(
     let Some(tab) = workspace.tabs.get(workspace.active_tab) else {
         return;
     };
-    let staged_count = {
+    let (staged_count, user_name, user_email) = {
         let proj = tab.project.read(cx);
         let (status, _) = active_worktree_status(tab, proj);
-        status.staged.len()
+        (
+            status.staged.len(),
+            proj.current_user_name().map(String::from),
+            proj.current_user_email().map(String::from),
+        )
     };
     tab.commit_panel.update(cx, |commit_panel, cx| {
-        commit_panel.set_staged_count(staged_count, cx)
+        commit_panel.set_staged_count(staged_count, cx);
+        commit_panel.set_user_identity(user_name, user_email, cx);
     });
 }
 
