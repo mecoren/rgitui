@@ -2,12 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [wait]
   pull_request:
-    branches: [main]
+    branches: [wait]
 
 # A newer push to the same pull request makes the run in progress worthless, so
-# it is cancelled rather than left to hold runners. Pushes to `main` each finish:
+# it is cancelled rather than left to hold runners. Pushes to `wait` each finish:
 # they are what the cache is saved from.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
