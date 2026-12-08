@@ -51,27 +51,29 @@ pub enum ButtonSize {
 impl ButtonSize {
     pub fn height(&self) -> gpui::Rems {
         match self {
-            ButtonSize::Large => gpui::rems(2.0),     // 32px
-            ButtonSize::Default => gpui::rems(1.75),  // 28px
-            ButtonSize::Compact => gpui::rems(1.375), // 22px
-            ButtonSize::None => gpui::rems(1.0),      // 16px
+            ButtonSize::Large => rgitui_theme::rems_from_px(rgitui_theme::Metrics::CONTROL_HEIGHT),
+            ButtonSize::Default => {
+                rgitui_theme::rems_from_px(rgitui_theme::Metrics::CONTROL_HEIGHT)
+            }
+            ButtonSize::Compact => {
+                rgitui_theme::rems_from_px(rgitui_theme::Metrics::CONTROL_HEIGHT_SMALL)
+            }
+            ButtonSize::None => rgitui_theme::rems_from_px(20.0),
         }
     }
 
     fn icon_size(&self) -> IconSize {
         match self {
-            ButtonSize::Large => IconSize::Medium,
-            ButtonSize::Default => IconSize::Small,
-            ButtonSize::Compact => IconSize::XSmall,
+            ButtonSize::Large | ButtonSize::Default => IconSize::Medium,
+            ButtonSize::Compact => IconSize::Small,
             ButtonSize::None => IconSize::XSmall,
         }
     }
 
     fn label_size(&self) -> LabelSize {
         match self {
-            ButtonSize::Large => LabelSize::Default,
-            ButtonSize::Default => LabelSize::Small,
-            ButtonSize::Compact => LabelSize::XSmall,
+            ButtonSize::Large | ButtonSize::Default => LabelSize::Default,
+            ButtonSize::Compact => LabelSize::Small,
             ButtonSize::None => LabelSize::XSmall,
         }
     }
@@ -262,11 +264,10 @@ impl RenderOnce for ButtonLike {
         let resolved = self.style.colors(cx);
 
         let height = self.size.height();
-        let padding = match self.size {
-            ButtonSize::Large => px(12.),
-            ButtonSize::Default => px(8.),
-            ButtonSize::Compact => px(6.),
-            ButtonSize::None => px(4.),
+        let (padding, gap) = match self.size {
+            ButtonSize::Large | ButtonSize::Default => (px(12.), px(8.)),
+            ButtonSize::Compact => (px(8.), px(4.)),
+            ButtonSize::None => (px(4.), px(4.)),
         };
 
         // Every style carries a 1px border, transparent unless the style draws
@@ -274,9 +275,10 @@ impl RenderOnce for ButtonLike {
         // content by a pixel when focus arrives.
         let mut container = div()
             .id(self.id)
+            .relative()
             .h_flex()
             .h(height)
-            .rounded(Radius::MEDIUM)
+            .rounded(Radius::SMALL)
             .border_1()
             .border_color(resolved.border.unwrap_or(gpui::transparent_black()));
 
@@ -288,7 +290,7 @@ impl RenderOnce for ButtonLike {
         if self.fixed_size {
             container = container.w(height).justify_center();
         } else {
-            container = container.px(padding).gap_1();
+            container = container.px(padding).gap(gap);
         }
 
         if self.full_width {
@@ -365,6 +367,20 @@ impl RenderOnce for ButtonLike {
         }
 
         container = container.children(self.children);
+
+        if matches!(self.style, ButtonStyle::Filled | ButtonStyle::Outlined) {
+            // Fluent controls carry a stronger bottom edge over the 1px
+            // stroke. Drawn inside the button so it never changes its size.
+            container = container.overflow_hidden().child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(colors.control_edge),
+            );
+        }
 
         if let Some(tooltip) = self.tooltip {
             container = container.tooltip(move |window, cx| tooltip(window, cx));

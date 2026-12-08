@@ -1136,9 +1136,10 @@ impl SettingsView {
             // Clip at the card, so the next overflow reads as a card bug
             // rather than escaping to be sliced at the window edge.
             .overflow_hidden()
-            .p(px(16.))
+            .px(px(16.))
+            .py(px(12.))
             .gap(px(12.))
-            .rounded_large()
+            .rounded_medium()
             .bg(colors.surface_background)
             .border_1()
             .border_color(colors.border_variant)
@@ -1351,6 +1352,7 @@ impl SettingsView {
                         id
                     ))))
                     .h_flex()
+                    .relative()
                     .w_full()
                     .h(rgitui_theme::rems_from_px(36.))
                     .px(px(10.))
@@ -1366,9 +1368,16 @@ impl SettingsView {
                         move |style: gpui::StyleRefinement| style.border_color(focused)
                     })
                     .when(is_active, |el| {
-                        el.bg(colors.ghost_element_selected)
-                            .border_l_2()
-                            .border_color(colors.border_focused)
+                        el.bg(colors.element_selected).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(9.))
+                                .w(px(3.))
+                                .h(px(18.))
+                                .rounded(px(2.))
+                                .bg(colors.accent),
+                        )
                     })
                     .when(!is_active, |el| {
                         el.hover(|s| s.bg(colors.ghost_element_hover))
@@ -1402,9 +1411,9 @@ impl SettingsView {
                     }))
                     .child(
                         Label::new(label_str)
-                            .size(LabelSize::Small)
+                            .size(LabelSize::Default)
                             .weight(if is_active {
-                                FontWeight::SEMIBOLD
+                                FontWeight::MEDIUM
                             } else {
                                 FontWeight::NORMAL
                             })
@@ -2262,7 +2271,7 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(Label::new(page_title).heading())
+                    .child(Label::new(page_title).page_title())
                     // Wraps rather than truncates, so a long description in a
                     // narrow window never loses its end beside the save
                     // feedback slot.

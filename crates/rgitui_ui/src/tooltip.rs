@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{div, rems, AnyView, App, Context, SharedString, Window};
+use gpui::{div, px, rems, AnyView, App, Context, SharedString, Window};
 use rgitui_theme::{Color, MotionDuration, StyledExt, UiFont};
 
 use crate::{KeyBinding, Label, LabelSize, MotionExt};
@@ -98,13 +98,14 @@ impl Render for TooltipView {
                 div()
                     .v_flex()
                     .max_w(rems(24.))
-                    .px_2()
-                    .py_1()
+                    .px(px(8.))
+                    .py(px(2.))
                     .gap_0p5()
                     .elevation_2(cx)
+                    .rounded_medium()
                     .child(title)
                     .when_some(self.meta.clone(), |card, meta| {
-                        card.child(Label::new(meta).size(LabelSize::XSmall).color(Color::Muted))
+                        card.child(Label::new(meta).size(LabelSize::Small).color(Color::Muted))
                     })
                     .fade_in("tooltip-entrance", MotionDuration::Fast),
             )

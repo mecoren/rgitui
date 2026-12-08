@@ -1,3 +1,4 @@
+pub mod argus;
 mod builtin;
 mod colors;
 pub mod contrast;
@@ -17,4 +18,6 @@ pub use motion::{MotionDuration, MotionEasing};
 pub use palette::{ThemePalette, LANE_COUNT};
 pub use syntax::SyntaxColors;
 pub use theme::*;
-pub use typography::{rems_from_px, scaled_px, Radius, Typography};
+pub use typography::{
+    rems_from_px, scaled_px, Metrics, Radius, TypeSize, Typography, UI_LINE_HEIGHT,
+};

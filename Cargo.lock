@@ -5572,6 +5572,7 @@ dependencies = [
  "rgitui_ui",
  "rgitui_workspace",
  "rust-embed",
+ "windows-sys 0.59.0",
  "winresource",
 ]
 

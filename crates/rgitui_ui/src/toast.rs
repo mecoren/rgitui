@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{div, App, ClickEvent, ElementId, SharedString, Window};
+use gpui::{div, px, App, ClickEvent, ElementId, SharedString, Window};
 use rgitui_theme::{Color, StyledExt};
 
 use crate::{ButtonSize, Icon, IconButton, IconName, IconSize, Label, LabelSize, Tooltip};
@@ -129,7 +129,7 @@ impl RenderOnce for Toast {
             .flex()
             .flex_row()
             .items_stretch()
-            .elevation_3(cx)
+            .elevation_2(cx)
             .overflow_hidden()
             .child(
                 div()
@@ -137,12 +137,12 @@ impl RenderOnce for Toast {
                     .min_w_0()
                     .h_flex()
                     .gap_2()
-                    .pl_3()
-                    .pr_1()
-                    .py_1p5()
+                    .pl(px(12.))
+                    .pr(px(8.))
+                    .py(px(10.))
                     .child(
                         Icon::new(self.level.icon())
-                            .size(IconSize::Small)
+                            .size(IconSize::Medium)
                             .color(level_color),
                     )
                     // A long git error is clamped to four lines so the toast

@@ -266,7 +266,7 @@ impl TitleBar {
             )
             .child(
                 Label::new(name)
-                    .size(LabelSize::Small)
+                    .size(LabelSize::Default)
                     .weight(gpui::FontWeight::MEDIUM)
                     .truncate(),
             )
@@ -336,7 +336,7 @@ impl TitleBar {
                     .size(IconSize::Small)
                     .color(Color::Muted),
             )
-            .child(Label::new(name).size(LabelSize::Small).truncate());
+            .child(Label::new(name).size(LabelSize::Default).truncate());
         if let Some(handler) = on_click {
             button = button
                 .cursor_pointer()
@@ -391,14 +391,14 @@ impl TitleBar {
             )
             .child(
                 Label::new(branch_name)
-                    .size(LabelSize::Small)
+                    .size(LabelSize::Default)
                     .color(branch_color)
                     .truncate(),
             )
             .when(head_detached, |el| {
                 el.child(
                     Label::new(t!("title_bar.detached"))
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Warning),
                 )
             })

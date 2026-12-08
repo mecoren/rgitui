@@ -613,7 +613,7 @@ fn default_settings_version() -> u32 {
 }
 
 fn default_theme() -> String {
-    "Catppuccin Mocha".into()
+    "Argus Dark".into()
 }
 
 /// New installs follow the OS language; existing settings files without the
@@ -628,11 +628,11 @@ fn default_appearance_mode() -> AppearanceMode {
 }
 
 fn default_font_size() -> u32 {
-    14
+    13
 }
 
 fn default_code_font_size() -> u32 {
-    12
+    13
 }
 
 fn default_show_subject_column() -> bool {

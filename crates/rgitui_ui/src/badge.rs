@@ -117,7 +117,7 @@ impl RenderOnce for Badge {
             } else {
                 20.
             }))
-            .rounded_small()
+            .rounded_full()
             .bg(bg)
             .overflow_x_hidden()
             .when_some(self.icon, |chip, icon| {

@@ -374,12 +374,16 @@ pub fn derive(palette: &ThemePalette, appearance: Appearance) -> (ThemeColors, S
 
     let colors = ThemeColors {
         background: p.background,
+        window_background: p.background,
         surface_background: p.surface,
         elevated_surface_background: p.elevated,
         editor_background: p.panel,
+        input_background: p.panel,
 
         border,
         border_variant,
+        control_edge: border,
+        border_strong: border,
         border_focused: accent.foreground,
         border_selected: accent.foreground,
         border_disabled: border_variant,
@@ -394,6 +398,7 @@ pub fn derive(palette: &ThemePalette, appearance: Appearance) -> (ThemeColors, S
         ghost_element_hover: overlay(hover),
         ghost_element_active: overlay(active),
         ghost_element_selected: overlay(selected),
+        selection_background: overlay(selected),
 
         text,
         text_muted,
@@ -422,6 +427,12 @@ pub fn derive(palette: &ThemePalette, appearance: Appearance) -> (ThemeColors, S
         scrollbar_thumb_hover_background: with_alpha(text, THUMB_HOVER_ALPHA),
 
         hint_background: with_alpha(info, hint_alpha),
+        scrim_background: Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.0,
+            a: 0.35,
+        },
 
         vc_added: readable(p.added),
         vc_modified: readable(p.modified),

@@ -90,7 +90,7 @@ impl ContextMenu {
     pub fn new() -> Self {
         Self {
             items: Vec::new(),
-            min_width: 180.0,
+            min_width: 220.0,
         }
     }
 
@@ -138,10 +138,12 @@ impl RenderOnce for ContextMenu {
                 .id(gpui::ElementId::NamedInteger("ctx-item".into(), i as u64))
                 .h_flex()
                 .w_full()
-                .h_7()
-                .px_2()
-                .gap_3()
-                .rounded_medium();
+                .h(rgitui_theme::rems_from_px(
+                    rgitui_theme::Metrics::MENU_ROW_HEIGHT,
+                ))
+                .px(px(rgitui_theme::Metrics::CELL_PADDING_X))
+                .gap(px(10.))
+                .rounded_small();
 
             if disabled {
                 row = row.cursor_not_allowed();
@@ -164,7 +166,7 @@ impl RenderOnce for ContextMenu {
             };
 
             if let Some(icon) = item.icon {
-                row = row.child(Icon::new(icon).size(IconSize::XSmall).color(icon_color));
+                row = row.child(Icon::new(icon).size(IconSize::Medium).color(icon_color));
             }
 
             row = row.child(

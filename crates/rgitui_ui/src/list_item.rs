@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{div, px, rems, AnyElement, App, ClickEvent, CursorStyle, ElementId, Window};
-use rgitui_theme::{ActiveTheme, StyledExt};
+use rgitui_theme::{rems_from_px, ActiveTheme, StyledExt};
 use smallvec::SmallVec;
 
 /// List item spacing modes.
@@ -15,12 +15,12 @@ pub enum ListItemSpacing {
 
 impl ListItemSpacing {
     pub fn height(&self) -> gpui::Rems {
-        match self {
-            ListItemSpacing::ExtraDense => gpui::rems(1.25),
-            ListItemSpacing::Dense => gpui::rems(1.5),
-            ListItemSpacing::Default => gpui::rems(1.75),
-            ListItemSpacing::Sparse => gpui::rems(2.0),
-        }
+        rems_from_px(match self {
+            ListItemSpacing::ExtraDense => 20.0,
+            ListItemSpacing::Dense => 24.0,
+            ListItemSpacing::Default => rgitui_theme::Metrics::ROW_HEIGHT,
+            ListItemSpacing::Sparse => 36.0,
+        })
     }
 }
 
@@ -133,7 +133,7 @@ impl RenderOnce for ListItem {
         let indent_px = self.indent_level as f32 * self.indent_step;
 
         let bg = if self.selected {
-            colors.ghost_element_selected
+            colors.selection_background
         } else {
             colors.ghost_element_background
         };
@@ -141,7 +141,7 @@ impl RenderOnce for ListItem {
         // The border is always present so the focus outline never shifts the
         // row's content; it is only coloured on the keyboard-focused row.
         let border_color = if self.focused && !self.disabled {
-            colors.border_focused
+            colors.border_focused.opacity(0.55)
         } else {
             colors.border_transparent
         };
@@ -149,12 +149,13 @@ impl RenderOnce for ListItem {
         let mut row = div()
             .id(self.id)
             .group("list-item")
+            .relative()
             .h_flex()
             .h(height)
             .w_full()
-            .px_1p5()
+            .px(px(rgitui_theme::Metrics::CELL_PADDING_X))
             .gap_1()
-            .rounded_medium()
+            .rounded_small()
             .bg(bg)
             .border_1()
             .border_color(border_color);
@@ -203,6 +204,21 @@ impl RenderOnce for ListItem {
                     .invisible()
                     .group_hover("list-item", |s| s.visible())
                     .child(end_hover),
+            );
+        }
+
+        if self.selected {
+            // Argus marks the selected row with a short accent bar as well as
+            // the 15% fill.
+            row = row.child(
+                div()
+                    .absolute()
+                    .left(px(2.))
+                    .top(px(8.))
+                    .bottom(px(8.))
+                    .w(px(3.))
+                    .rounded(px(2.))
+                    .bg(colors.accent),
             );
         }
 

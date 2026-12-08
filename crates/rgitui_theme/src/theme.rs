@@ -396,15 +396,9 @@ fn set_system_appearance(appearance: Appearance, cx: &mut App) {
     }
 }
 
-/// The dimming behind a dialog or overlay: black at a fixed strength, so it
-/// darkens light and dark themes alike instead of washing a light one out.
-pub fn modal_backdrop() -> Hsla {
-    Hsla {
-        h: 0.0,
-        s: 0.0,
-        l: 0.0,
-        a: 0.35,
-    }
+/// The dimming behind a dialog or overlay, from the active theme.
+pub fn modal_backdrop(cx: &App) -> Hsla {
+    cx.colors().scrim_background
 }
 
 /// The font the interface is drawn in, published by the workspace.
@@ -415,6 +409,22 @@ pub fn modal_backdrop() -> Hsla {
 pub struct UiFont(pub gpui::Font);
 
 impl Global for UiFont {}
+
+/// The display family for page and dialog headings, published next to
+/// [`UiFont`]. Falls back to the platform's display face.
+pub struct DisplayFont(pub gpui::Font);
+
+impl Global for DisplayFont {}
+
+/// Whether the window draws a Mica material. The root paints
+/// [`crate::ThemeColors::window_background`] only when this is set; otherwise
+/// it paints the opaque window ground.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowMaterial {
+    pub mica: bool,
+}
+
+impl Global for WindowMaterial {}
 
 // -- Elevation helpers --
 
@@ -438,11 +448,10 @@ impl ElevationIndex {
         }
     }
 
-    /// Shadows for this level, after Zed's `ElevationIndex::shadow`
-    /// (`crates/ui/src/styles/elevation.rs`, dark-theme values). Surfaces
-    /// that sit in the layout cast none; only floating layers do, and a
-    /// modal's is deep enough to separate it from a popover beneath it.
-    pub fn shadow(&self) -> Vec<BoxShadow> {
+    /// Shadows for this level. Menus, popovers and tooltips cast none (Argus
+    /// deliberately keeps hover surfaces shadow-free so a composited window
+    /// does not halo); only dialogs do.
+    pub fn shadow(&self, appearance: Appearance) -> Vec<BoxShadow> {
         let black = |a: f32| Hsla {
             h: 0.0,
             s: 0.0,
@@ -457,14 +466,13 @@ impl ElevationIndex {
             inset: false,
         };
         match self {
-            ElevationIndex::Background | ElevationIndex::Surface => vec![],
-            ElevationIndex::ElevatedSurface => vec![shadow(2., 3., 0.12), shadow(1., 0., 0.06)],
-            ElevationIndex::ModalSurface => vec![
-                shadow(2., 3., 0.12),
-                shadow(3., 6., 0.08),
-                shadow(6., 12., 0.04),
-                shadow(20., 25., 0.12),
-            ],
+            ElevationIndex::Background
+            | ElevationIndex::Surface
+            | ElevationIndex::ElevatedSurface => vec![],
+            ElevationIndex::ModalSurface => match appearance {
+                Appearance::Light => vec![shadow(8., 28., 0.14), shadow(2., 6., 0.06)],
+                Appearance::Dark => vec![shadow(12., 32., 0.42), shadow(2., 8., 0.25)],
+            },
         }
     }
 }
@@ -484,7 +492,7 @@ pub trait StyledExt: Styled + Sized {
     /// Surface elevation — panels, tab bars.
     fn elevation_1(self, cx: &App) -> Self {
         let colors = cx.colors();
-        let shadows = ElevationIndex::Surface.shadow();
+        let shadows = ElevationIndex::Surface.shadow(cx.theme().appearance);
         self.bg(colors.surface_background)
             .rounded(Radius::LARGE)
             .border_1()
@@ -495,22 +503,22 @@ pub trait StyledExt: Styled + Sized {
     /// Elevated surface — dropdowns, menus, floating panels.
     fn elevation_2(self, cx: &App) -> Self {
         let colors = cx.colors();
-        let shadows = ElevationIndex::ElevatedSurface.shadow();
+        let shadows = ElevationIndex::ElevatedSurface.shadow(cx.theme().appearance);
         self.bg(colors.elevated_surface_background)
             .rounded(Radius::LARGE)
             .border_1()
-            .border_color(colors.border)
+            .border_color(colors.border_strong)
             .shadow(shadows)
     }
 
     /// Modal surface — dialogs, modals.
     fn elevation_3(self, cx: &App) -> Self {
         let colors = cx.colors();
-        let shadows = ElevationIndex::ModalSurface.shadow();
+        let shadows = ElevationIndex::ModalSurface.shadow(cx.theme().appearance);
         self.bg(colors.elevated_surface_background)
             .rounded(Radius::LARGE)
             .border_1()
-            .border_color(colors.border)
+            .border_color(colors.border_strong)
             .shadow(shadows)
     }
 
@@ -581,12 +589,15 @@ mod tests {
 
     #[test]
     fn the_backdrop_dims_with_black_in_every_appearance() {
-        let dimmed = modal_backdrop();
-        assert_eq!(dimmed.l, 0.0, "black, never the theme's own background");
-        assert!(
-            dimmed.a > 0.2 && dimmed.a < 0.5,
-            "dims without blacking out"
-        );
+        for name in [DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME] {
+            let theme = crate::builtin_theme(name).expect("built in");
+            let dimmed = theme.colors.scrim_background;
+            assert_eq!(dimmed.l, 0.0, "black, never the theme's own background");
+            assert!(
+                dimmed.a > 0.2 && dimmed.a < 0.5,
+                "dims without blacking out"
+            );
+        }
     }
 
     fn named(name: &str, appearance: Appearance) -> Arc<Theme> {

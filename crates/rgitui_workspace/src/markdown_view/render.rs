@@ -1134,8 +1134,11 @@ mod tests {
             let colors = &theme.colors;
             let palette = Palette::new(colors, &theme.status, None);
             let grounds = [
-                ("panel", colors.panel_background),
-                ("elevated", colors.elevated_surface_background),
+                ("panel", colors.background.blend(colors.panel_background)),
+                (
+                    "elevated",
+                    colors.background.blend(colors.elevated_surface_background),
+                ),
             ];
             for (ground_name, ground) in grounds {
                 for_each_text(

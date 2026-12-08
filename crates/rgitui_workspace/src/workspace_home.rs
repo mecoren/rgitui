@@ -519,7 +519,7 @@ impl Render for WorkspaceHome {
                     div()
                         .px_2()
                         .pb_1()
-                        .child(Label::new(t!("common.recent_repositories")).heading()),
+                        .child(Label::new(t!("common.recent_repositories")).title()),
                 )
                 .children(
                     repo_rows
@@ -540,7 +540,7 @@ impl Render for WorkspaceHome {
                     div()
                         .px_2()
                         .pb_1()
-                        .child(Label::new(t!("workspace.home.workspaces")).heading()),
+                        .child(Label::new(t!("workspace.home.workspaces")).title()),
                 )
                 .children(
                     workspace_rows

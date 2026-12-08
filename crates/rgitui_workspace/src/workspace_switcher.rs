@@ -194,7 +194,7 @@ impl Render for WorkspaceSwitcher {
             .w(px(560.))
             .max_w(gpui::relative(0.9))
             .child(self.picker.clone());
-        overlay("workspace-switcher", OverlayPlacement::Top, card)
+        overlay("workspace-switcher", OverlayPlacement::Top, card, cx)
             .track_focus(&self.focus_handle)
             .map(|el| {
                 keymap::bind_actions(

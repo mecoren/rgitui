@@ -1,6 +1,6 @@
 use gpui::prelude::*;
-use gpui::{div, rems, App, FontWeight, Rems, SharedString, Window};
-use rgitui_theme::Color;
+use gpui::{div, App, FontWeight, Rems, SharedString, Window};
+use rgitui_theme::{rems_from_px, Color, DisplayFont, TypeSize};
 
 /// Label sizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -18,30 +18,39 @@ pub enum LabelSize {
 pub enum LabelRole {
     /// Metadata, hints, counts, column headers: 12px.
     Caption,
-    /// Text that is read: list rows, field values, messages: 14px.
+    /// Text that is read: list rows, field values, messages: 13px.
     Body,
-    /// The name of a dialog, card or section: 15px semibold.
+    /// The name of a dialog, card or section: 14px medium.
     Title,
-    /// The top of a page, such as a settings page: 18px semibold.
+    /// A dialog or page-section heading: 20px medium, display family.
     Heading,
+    /// The top of a page, such as a settings page: 26px medium, display
+    /// family.
+    PageTitle,
 }
 
 impl LabelRole {
     /// Text size in rems, which scale with the UI font size setting.
     pub fn size(self) -> Rems {
-        match self {
-            LabelRole::Caption => rems(0.75),
-            LabelRole::Body => rems(0.875),
-            LabelRole::Title => rems(0.9375),
-            LabelRole::Heading => rems(1.125),
-        }
+        rems_from_px(match self {
+            LabelRole::Caption => TypeSize::CAPTION,
+            LabelRole::Body => TypeSize::BODY,
+            LabelRole::Title => TypeSize::TITLE,
+            LabelRole::Heading => TypeSize::HEADING,
+            LabelRole::PageTitle => TypeSize::PAGE_TITLE,
+        })
     }
 
     pub fn weight(self) -> FontWeight {
         match self {
             LabelRole::Caption | LabelRole::Body => FontWeight::NORMAL,
-            LabelRole::Title | LabelRole::Heading => FontWeight::SEMIBOLD,
+            LabelRole::Title | LabelRole::Heading | LabelRole::PageTitle => FontWeight::MEDIUM,
         }
+    }
+
+    /// Whether the role uses the display optical family.
+    pub fn display(self) -> bool {
+        matches!(self, LabelRole::Heading | LabelRole::PageTitle)
     }
 }
 
@@ -113,6 +122,11 @@ impl Label {
         self.role(LabelRole::Heading)
     }
 
+    /// Shorthand for [`LabelRole::PageTitle`].
+    pub fn page_title(self) -> Self {
+        self.role(LabelRole::PageTitle)
+    }
+
     pub fn weight(mut self, weight: gpui::FontWeight) -> Self {
         self.weight = Some(weight);
         self
@@ -159,11 +173,17 @@ impl RenderOnce for Label {
 
         el = match (self.role, self.size) {
             (Some(role), _) => el.text_size(role.size()),
-            (None, LabelSize::XSmall) => el.text_xs(),
-            (None, LabelSize::Small) => el.text_sm(),
-            (None, LabelSize::Default) => el,
-            (None, LabelSize::Large) => el.text_lg(),
+            (None, LabelSize::XSmall) => el.text_size(rems_from_px(TypeSize::SMALL)),
+            (None, LabelSize::Small) => el.text_size(rems_from_px(TypeSize::CAPTION)),
+            (None, LabelSize::Default) => el.text_size(rems_from_px(TypeSize::BODY)),
+            (None, LabelSize::Large) => el.text_size(rems_from_px(16.0)),
         };
+
+        if self.role.is_some_and(LabelRole::display) {
+            if let Some(font) = cx.try_global::<DisplayFont>() {
+                el = el.font(font.0.clone());
+            }
+        }
 
         if let Some(weight) = self.weight.or(self.role.map(LabelRole::weight)) {
             el = el.font_weight(weight);
@@ -203,20 +223,25 @@ mod tests {
     use gpui::px;
 
     #[test]
-    fn roles_form_a_rising_scale_with_semibold_titles() {
+    fn roles_form_a_rising_scale_with_medium_titles() {
         let rem = px(16.);
         let sizes: Vec<_> = [
             LabelRole::Caption,
             LabelRole::Body,
             LabelRole::Title,
             LabelRole::Heading,
+            LabelRole::PageTitle,
         ]
         .map(|role| role.size().to_pixels(rem))
         .to_vec();
         assert!(sizes.windows(2).all(|pair| pair[0] < pair[1]), "{sizes:?}");
         assert_eq!(sizes[0], px(12.));
-        assert_eq!(sizes[1], px(14.));
-        assert_eq!(LabelRole::Title.weight(), FontWeight::SEMIBOLD);
+        assert_eq!(sizes[1], px(13.));
+        assert_eq!(sizes[2], px(14.));
+        assert_eq!(sizes[4], px(26.));
+        assert_eq!(LabelRole::Title.weight(), FontWeight::MEDIUM);
         assert_eq!(LabelRole::Body.weight(), FontWeight::NORMAL);
+        assert!(LabelRole::Heading.display());
+        assert!(!LabelRole::Title.display());
     }
 }

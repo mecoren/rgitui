@@ -219,7 +219,7 @@ impl Toolbar {
                     el.child(Icon::new(icon).size(IconSize::Small).color(text_color))
                 }
             })
-            .child(Label::new(label).size(LabelSize::Small).color(text_color))
+            .child(Label::new(label).size(LabelSize::Default).color(text_color))
             // The count stays while the operation runs: taking it away would
             // shift every button to its right.
             .when_some(count, |el, count| {

@@ -56,7 +56,7 @@ impl Modal {
             body: SmallVec::new(),
             footer_start: None,
             footer: None,
-            width: 480.0,
+            width: 420.0,
             dismiss_button: false,
             on_dismiss: None,
             map_card: None,
@@ -172,8 +172,9 @@ impl RenderOnce for Modal {
             .id("modal-body")
             .v_flex()
             .min_h_0()
-            .px_4()
-            .py_3()
+            .px(px(24.))
+            .pt(px(22.))
+            .pb(px(20.))
             .gap_3();
         for child in self.body {
             body = body.child(child);
@@ -186,8 +187,8 @@ impl RenderOnce for Modal {
                     .h_flex()
                     .flex_none()
                     .gap_2()
-                    .px_4()
-                    .py_2()
+                    .px(px(24.))
+                    .py(px(16.))
                     .border_t_1()
                     .border_color(colors.border)
                     .child(
@@ -211,7 +212,7 @@ impl RenderOnce for Modal {
         // Fade in and rise into place: short enough not to delay typing, and
         // the motion says a new layer arrived. No exit animation, so a
         // dismissed dialog never lingers over the content it covered.
-        overlay(self.id, OverlayPlacement::Center, card).when_some(
+        overlay(self.id, OverlayPlacement::Center, card, cx).when_some(
             self.on_dismiss,
             |backdrop, on_dismiss| {
                 backdrop.on_mouse_down(MouseButton::Left, move |_, window, cx| {

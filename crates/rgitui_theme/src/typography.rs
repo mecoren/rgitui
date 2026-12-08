@@ -12,9 +12,9 @@
 use gpui::{px, rems, Font, FontFallbacks, FontFeatures, Global, Pixels, Rems, SharedString};
 
 /// The bundled family used for code when the `code_font` setting is empty.
-pub const DEFAULT_CODE_FONT: &str = "Lilex";
+pub const DEFAULT_CODE_FONT: &str = "Cascadia Mono";
 /// The code font size, in pixels, when the setting is missing or out of range.
-pub const DEFAULT_CODE_FONT_SIZE: f32 = 12.0;
+pub const DEFAULT_CODE_FONT_SIZE: f32 = 13.0;
 /// Smallest and largest code font size the setting accepts.
 pub const MIN_CODE_FONT_SIZE: u32 = 8;
 pub const MAX_CODE_FONT_SIZE: u32 = 24;
@@ -23,6 +23,45 @@ pub const MAX_CODE_FONT_SIZE: u32 = 24;
 /// component sizes itself in rems against this, so a length written in pixels
 /// for the default size scales with the UI font size when divided by it.
 pub const BASE_REM_PX: f32 = 16.0;
+
+/// The line height the interface is drawn with, following Argus.
+pub const UI_LINE_HEIGHT: f32 = 1.4;
+
+/// The type scale, in pixels at [`BASE_REM_PX`]. Components convert these with
+/// [`rems_from_px`] so they scale with the UI font size setting.
+pub struct TypeSize;
+
+impl TypeSize {
+    /// Kbd chips, counts and scale labels.
+    pub const SMALL: f32 = 11.0;
+    /// Metadata, hints, column headers.
+    pub const CAPTION: f32 = 12.0;
+    /// Text that is read: rows, field values, messages.
+    pub const BODY: f32 = 13.0;
+    /// Dialog, card and section names.
+    pub const TITLE: f32 = 14.0;
+    /// Dialog and page-section headings.
+    pub const HEADING: f32 = 20.0;
+    /// The top of a page.
+    pub const PAGE_TITLE: f32 = 26.0;
+}
+
+/// Fixed component metrics from Argus's controls and tables, in pixels at
+/// [`BASE_REM_PX`]. Use these instead of local literals.
+pub struct Metrics;
+
+impl Metrics {
+    /// A standard button, input or select.
+    pub const CONTROL_HEIGHT: f32 = 32.0;
+    /// A compact button or input.
+    pub const CONTROL_HEIGHT_SMALL: f32 = 24.0;
+    /// A table or list row.
+    pub const ROW_HEIGHT: f32 = 30.0;
+    /// Horizontal padding of a table cell or row.
+    pub const CELL_PADDING_X: f32 = 10.0;
+    /// A row in a menu or command palette.
+    pub const MENU_ROW_HEIGHT: f32 = 30.0;
+}
 
 /// A length designed as `px` pixels at the default UI font size, as rems, so
 /// it grows and shrinks with the UI font size setting. Use it for the height
@@ -45,7 +84,7 @@ pub struct Radius;
 impl Radius {
     pub const SMALL: Pixels = px(4.);
     pub const MEDIUM: Pixels = px(6.);
-    pub const LARGE: Pixels = px(10.);
+    pub const LARGE: Pixels = px(8.);
 }
 
 /// The code font, published as a global so any crate can read it cheaply
@@ -204,9 +243,9 @@ mod tests {
 
     #[test]
     fn code_font_size_is_clamped_and_defaults_when_unset() {
-        assert_eq!(Typography::new("", 0, false).code_font_size(), px(12.));
+        assert_eq!(Typography::new("", 0, false).code_font_size(), px(13.));
         assert_eq!(Typography::new("", 3, false).code_font_size(), px(8.));
         assert_eq!(Typography::new("", 99, false).code_font_size(), px(24.));
-        assert!((Typography::new("", 18, false).code_scale() - 1.5).abs() < 1e-6);
+        assert!((Typography::new("", 26, false).code_scale() - 24.0 / 13.0).abs() < 1e-6);
     }
 }

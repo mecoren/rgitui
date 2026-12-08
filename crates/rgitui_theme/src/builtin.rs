@@ -14,9 +14,9 @@ use crate::palette::ThemePalette;
 use crate::theme::{Appearance, Theme};
 
 /// The default dark theme, and the fallback when a saved name is unknown.
-pub const DEFAULT_DARK_THEME: &str = "Catppuccin Mocha";
+pub const DEFAULT_DARK_THEME: &str = crate::argus::DARK;
 /// The default light theme for the Auto and Light appearance modes.
-pub const DEFAULT_LIGHT_THEME: &str = "Catppuccin Latte";
+pub const DEFAULT_LIGHT_THEME: &str = crate::argus::LIGHT;
 
 /// A colour from hue in degrees and saturation and lightness in percent, for
 /// the themes of our own that are not taken from a published palette.
@@ -613,10 +613,10 @@ fn high_contrast_light() -> ThemePalette {
 fn builtin_palettes() -> Vec<(&'static str, Appearance, ThemePalette)> {
     use Appearance::{Dark, Light};
     vec![
-        (DEFAULT_DARK_THEME, Dark, catppuccin_mocha()),
+        ("Catppuccin Mocha", Dark, catppuccin_mocha()),
         ("Catppuccin Macchiato", Dark, catppuccin_macchiato()),
         ("Catppuccin Frappé", Dark, catppuccin_frappe()),
-        (DEFAULT_LIGHT_THEME, Light, catppuccin_latte()),
+        ("Catppuccin Latte", Light, catppuccin_latte()),
         ("Tokyo Night", Dark, tokyo_night()),
         ("Nord", Dark, nord()),
         ("Dracula", Dark, dracula()),
@@ -640,22 +640,33 @@ fn builtin_palettes() -> Vec<(&'static str, Appearance, ThemePalette)> {
     ]
 }
 
-/// All built-in themes, the default first.
+/// All built-in themes, the defaults first.
 ///
 /// They are defined in Rust so they are always available and cannot drift from
 /// on-disk assets. JSON is used only for user themes in the config directory.
 pub fn builtin_themes() -> Vec<Arc<Theme>> {
-    builtin_palettes()
-        .into_iter()
-        .map(|(name, appearance, palette)| {
-            Arc::new(Theme::from_palette(name, appearance, &palette))
-        })
-        .collect()
+    let mut themes = vec![
+        Arc::new(crate::argus::dark()),
+        Arc::new(crate::argus::light()),
+    ];
+    themes.extend(
+        builtin_palettes()
+            .into_iter()
+            .map(|(name, appearance, palette)| {
+                Arc::new(Theme::from_palette(name, appearance, &palette))
+            }),
+    );
+    themes
 }
 
 /// The built-in theme called `name`, as shipped: what "Reset to built-in"
 /// restores after a user theme has replaced it.
 pub fn builtin_theme(name: &str) -> Option<Theme> {
+    match name {
+        crate::argus::DARK => return Some(crate::argus::dark()),
+        crate::argus::LIGHT => return Some(crate::argus::light()),
+        _ => {}
+    }
     builtin_palettes()
         .into_iter()
         .find(|(builtin, _, _)| *builtin == name)
@@ -664,7 +675,50 @@ pub fn builtin_theme(name: &str) -> Option<Theme> {
 
 /// Whether `name` is one of the built-in themes.
 pub fn is_builtin_theme(name: &str) -> bool {
-    builtin_palettes()
-        .iter()
-        .any(|(builtin, _, _)| *builtin == name)
+    crate::argus::is_argus(name)
+        || builtin_palettes()
+            .iter()
+            .any(|(builtin, _, _)| *builtin == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    /// Every theme that shipped before the Argus port keeps every colour it
+    /// had. New tokens are allowed; existing ones are not rewritten.
+    #[test]
+    fn the_existing_themes_keep_their_colours() {
+        let before: Vec<Value> =
+            serde_json::from_str(include_str!("../testdata/builtin_themes_before.json"))
+                .expect("the snapshot parses");
+        assert!(!before.is_empty());
+        for old in before {
+            let name = old["name"].as_str().expect("a theme name");
+            let theme = super::builtin_theme(name).unwrap_or_else(|| panic!("{name} is built in"));
+            let now = serde_json::to_value(&theme).expect("serialize");
+            assert_eq!(now["appearance"], old["appearance"], "{name}: appearance");
+            for section in ["colors", "status"] {
+                for (key, value) in old[section].as_object().expect("a colour map") {
+                    assert_eq!(&now[section][key], value, "{name}: {section}.{key} changed");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_argus_themes_are_defaults_and_listed_first() {
+        let themes = super::builtin_themes();
+        assert_eq!(themes[0].name, crate::DEFAULT_DARK_THEME);
+        assert_eq!(themes[1].name, crate::DEFAULT_LIGHT_THEME);
+        assert!(super::is_builtin_theme(crate::DEFAULT_DARK_THEME));
+        assert!(super::is_builtin_theme(crate::DEFAULT_LIGHT_THEME));
+        assert_eq!(
+            super::builtin_theme(crate::DEFAULT_DARK_THEME)
+                .expect("built in")
+                .colors
+                .background,
+            themes[0].colors.background
+        );
+    }
 }

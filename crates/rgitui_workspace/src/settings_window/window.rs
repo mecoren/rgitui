@@ -157,6 +157,13 @@ impl Render for SettingsWindow {
 
         let background = cx.colors().background;
         let ui_font = self.ui_font.font(cx);
+        let display_font = self.ui_font.display_font(cx);
+        if cx
+            .try_global::<rgitui_theme::DisplayFont>()
+            .is_none_or(|published| published.0 != display_font)
+        {
+            cx.set_global(rgitui_theme::DisplayFont(display_font));
+        }
         let body = self
             .view
             .update(cx, |view, cx| view.render_window_body(window, cx));
@@ -190,6 +197,7 @@ impl Render for SettingsWindow {
             .v_flex()
             .size_full()
             .font(ui_font)
+            .line_height(gpui::relative(rgitui_theme::UI_LINE_HEIGHT))
             .bg(background)
             .when(crate::CLIENT_CAPTION, |el| {
                 el.child(crate::TitleBar::window_caption(

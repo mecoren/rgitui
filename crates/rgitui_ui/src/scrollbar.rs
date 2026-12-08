@@ -11,7 +11,7 @@ use gpui::{
 use rgitui_theme::ActiveTheme;
 
 const THICKNESS: Pixels = px(10.);
-const MIN_THUMB_LEN: Pixels = px(24.);
+const MIN_THUMB_LEN: Pixels = px(17.);
 
 /// Persisted thumb-drag state for a [`Scrollbar`] element.
 ///
@@ -291,6 +291,9 @@ impl RenderOnce for Scrollable {
 pub struct ScrollbarPrepaint {
     track: Bounds<Pixels>,
     thumb: Bounds<Pixels>,
+    /// The thumb while the pointer is on the bar: wider and closer to the
+    /// edge, following Fluent's scrollbar.
+    thumb_hover: Bounds<Pixels>,
     hitbox: Hitbox,
     max_offset: Pixels,
     thumb_travel: Pixels,
@@ -386,6 +389,7 @@ impl<H: ScrollableHandle> Element for Scrollbar<H> {
             return Some(ScrollbarPrepaint {
                 track: bounds,
                 thumb: Bounds::default(),
+                thumb_hover: Bounds::default(),
                 hitbox,
                 max_offset: Pixels::ZERO,
                 thumb_travel: Pixels::ZERO,
@@ -410,6 +414,16 @@ impl<H: ScrollableHandle> Element for Scrollbar<H> {
         let thumb_start = thumb_travel * ratio;
 
         let thumb = match axis {
+            Axis::Horizontal => Bounds::new(
+                point(bounds.origin.x + thumb_start, bounds.origin.y + px(3.)),
+                size(thumb_len, bounds.size.height - px(6.)),
+            ),
+            Axis::Vertical => Bounds::new(
+                point(bounds.origin.x + px(3.), bounds.origin.y + thumb_start),
+                size(bounds.size.width - px(6.), thumb_len),
+            ),
+        };
+        let thumb_hover = match axis {
             Axis::Horizontal => Bounds::new(
                 point(bounds.origin.x + thumb_start, bounds.origin.y + px(2.)),
                 size(thumb_len, bounds.size.height - px(4.)),
@@ -445,6 +459,7 @@ impl<H: ScrollableHandle> Element for Scrollbar<H> {
         Some(ScrollbarPrepaint {
             track: bounds,
             thumb,
+            thumb_hover,
             hitbox,
             max_offset: max,
             thumb_travel,
@@ -498,7 +513,13 @@ impl<H: ScrollableHandle> Element for Scrollbar<H> {
         } else {
             thumb_bg
         };
-        window.paint_quad(fill(state.thumb, thumb_color).corner_radii(gpui::Corners::all(px(3.))));
+        let active = hovering || drag_state.get().is_some();
+        let (thumb, radius) = if active {
+            (state.thumb_hover, px(3.))
+        } else {
+            (state.thumb, px(2.))
+        };
+        window.paint_quad(fill(thumb, thumb_color).corner_radii(gpui::Corners::all(radius)));
 
         // Nothing else redraws the owning view when the pointer merely crosses
         // the track, so the hover colour would wait for an unrelated repaint.

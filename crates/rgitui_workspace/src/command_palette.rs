@@ -1406,7 +1406,7 @@ impl Render for CommandPalette {
                 }),
         );
 
-        overlay("command-palette-backdrop", OverlayPlacement::Top, modal)
+        overlay("command-palette-backdrop", OverlayPlacement::Top, modal, cx)
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.dismiss(cx)),

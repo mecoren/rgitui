@@ -495,7 +495,7 @@ impl Render for RepoOpener {
                 ),
         );
 
-        overlay("repo-opener-backdrop", OverlayPlacement::Center, modal)
+        overlay("repo-opener-backdrop", OverlayPlacement::Center, modal, cx)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.dismiss(cx);
             }))

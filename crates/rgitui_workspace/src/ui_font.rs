@@ -6,42 +6,68 @@
 //! main window drew in the configured UI font. Both roots now ask
 //! [`UiFontCache::font`], so they cannot disagree.
 
-use gpui::{App, Font, FontFallbacks, SharedString};
+use std::sync::Arc;
 
-/// The family used when the `ui_font` setting is empty: the bundled IBM Plex
-/// Sans. Code, hashes and paths use the code font instead
+use gpui::{App, Font, FontFallbacks, FontFeatures, SharedString};
+
+/// The family used when the `ui_font` setting is empty: Argus's interface
+/// family. Code, hashes and paths use the code font instead
 /// (`rgitui_theme::Typography`).
-pub(crate) const DEFAULT_UI_FONT: &str = "IBM Plex Sans";
+pub(crate) const DEFAULT_UI_FONT: &str = "Segoe UI Variable Text";
+/// The display optical family, for page and dialog headings.
+pub(crate) const DEFAULT_DISPLAY_FONT: &str = "Segoe UI Variable Display";
 
-/// The UI font, rebuilt only when the configured family or the language
+/// Equal-width digits, shared by the interface and its measurements.
+fn tabular() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
+/// The UI fonts, rebuilt only when the configured family or the language
 /// changes. Building a [`Font`] allocates its fallback list, and a root
 /// renders every frame.
 #[derive(Default)]
 pub(crate) struct UiFontCache {
-    built: Option<(String, String, Font)>,
+    built: Option<(String, String, Font, Font)>,
 }
 
 impl UiFontCache {
     /// The UI font for the current settings and language.
     pub(crate) fn font(&mut self, cx: &App) -> Font {
+        self.build(cx).0
+    }
+
+    /// The display font for headings, following the chosen interface family.
+    pub(crate) fn display_font(&mut self, cx: &App) -> Font {
+        self.build(cx).1
+    }
+
+    fn build(&mut self, cx: &App) -> (Font, Font) {
         let primary = cx
             .try_global::<rgitui_settings::SettingsState>()
             .map(|state| state.settings().ui_font.clone())
             .filter(|family| !family.is_empty())
             .unwrap_or_else(|| DEFAULT_UI_FONT.to_string());
+        let display = if primary == DEFAULT_UI_FONT {
+            DEFAULT_DISPLAY_FONT.to_string()
+        } else {
+            primary.clone()
+        };
         let locale_id = cx
             .try_global::<rgitui_i18n::ActiveLanguage>()
             .map(|language| language.locale().id.clone())
             .unwrap_or_default();
 
         match &self.built {
-            Some((family, locale, font)) if *family == primary && *locale == locale_id => {
-                font.clone()
+            Some((family, locale, body, display_font))
+                if *family == primary && *locale == locale_id =>
+            {
+                (body.clone(), display_font.clone())
             }
             _ => {
-                let font = build_ui_font(&primary, &locale_id);
-                self.built = Some((primary, locale_id, font.clone()));
-                font
+                let body = build_ui_font(&primary, &locale_id);
+                let display_font = build_display_font(&display, &locale_id);
+                self.built = Some((primary, locale_id, body.clone(), display_font.clone()));
+                (body, display_font)
             }
         }
     }
@@ -50,6 +76,15 @@ impl UiFontCache {
 /// `primary` with the fallbacks for `locale_id`, never listing `primary` as
 /// its own fallback.
 pub(crate) fn build_ui_font(primary: &str, locale_id: &str) -> Font {
+    build_font(primary, locale_id)
+}
+
+/// The display face for headings, falling back through the interface families.
+pub(crate) fn build_display_font(primary: &str, locale_id: &str) -> Font {
+    build_font(primary, locale_id)
+}
+
+fn build_font(primary: &str, locale_id: &str) -> Font {
     let fallbacks: Vec<String> = ui_font_fallbacks(locale_id)
         .into_iter()
         .filter(|family| *family != primary)
@@ -58,25 +93,27 @@ pub(crate) fn build_ui_font(primary: &str, locale_id: &str) -> Font {
 
     let mut font = gpui::font(SharedString::from(primary.to_string()));
     font.fallbacks = Some(FontFallbacks::from_fonts(fallbacks));
+    font.features = tabular();
     font
 }
 
 /// Fallback families for the UI font.
 ///
-/// The bundled sans comes first, then each platform's own interface sans, so
-/// a configured family that is missing degrades to a proportional face
-/// rather than a monospace one. A
-/// Simplified Chinese UI adds that script's fonts at the end, so Han characters
-/// get Simplified glyph shapes rather than whatever the platform picks first.
-/// They are left out for every other language: the platform's own fallback
-/// chooses shapes for the user's language, and Japanese or Traditional Chinese
-/// text in an English UI must not be drawn with Simplified glyphs. Missing
-/// families are skipped, so listing fonts an install lacks is harmless.
+/// The Argus interface stack comes first (Segoe UI Variable, then Segoe UI and
+/// YaHei for Chinese), followed by the bundled IBM Plex Sans and each
+/// platform's own interface sans, so a configured family that is missing
+/// degrades to a proportional face rather than a monospace one. A Simplified
+/// Chinese UI adds that script's fonts at the end, so Han characters get
+/// Simplified glyph shapes rather than whatever the platform picks first.
+/// They are left out for every other language.
 fn ui_font_fallbacks(locale_id: &str) -> Vec<&'static str> {
     let mut families = vec![
         DEFAULT_UI_FONT,
         #[cfg(target_os = "windows")]
         "Segoe UI",
+        #[cfg(target_os = "windows")]
+        "Microsoft YaHei UI",
+        "IBM Plex Sans",
         #[cfg(target_os = "macos")]
         "Helvetica Neue",
         #[cfg(target_os = "linux")]
@@ -89,8 +126,6 @@ fn ui_font_fallbacks(locale_id: &str) -> Vec<&'static str> {
     ];
     if rgitui_i18n::locale_script(locale_id).as_deref() == Some("hans") {
         families.extend([
-            #[cfg(target_os = "windows")]
-            "Microsoft YaHei UI",
             #[cfg(target_os = "windows")]
             "Microsoft YaHei",
             #[cfg(target_os = "macos")]
@@ -132,6 +167,16 @@ mod tests {
         let font = build_ui_font(DEFAULT_UI_FONT, "en");
         let fallbacks = font.fallbacks.expect("fallbacks set");
         assert!(!fallbacks
+            .fallback_list()
+            .iter()
+            .any(|f| f == DEFAULT_UI_FONT));
+    }
+
+    #[test]
+    fn the_display_face_falls_back_to_the_interface_family() {
+        let font = build_display_font(DEFAULT_DISPLAY_FONT, "en");
+        let fallbacks = font.fallbacks.expect("fallbacks set");
+        assert!(fallbacks
             .fallback_list()
             .iter()
             .any(|f| f == DEFAULT_UI_FONT));

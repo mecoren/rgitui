@@ -85,17 +85,9 @@ impl RenderOnce for Checkbox {
         let colors = cx.colors();
 
         let (bg, border, icon) = match self.state {
-            CheckState::Checked => (
-                colors.text_accent,
-                colors.text_accent,
-                Some(IconName::Check),
-            ),
-            CheckState::Indeterminate => (
-                colors.text_accent,
-                colors.text_accent,
-                Some(IconName::Minus),
-            ),
-            CheckState::Unchecked => (colors.element_background, colors.border, None),
+            CheckState::Checked => (colors.accent, colors.accent, Some(IconName::Check)),
+            CheckState::Indeterminate => (colors.accent, colors.accent, Some(IconName::Minus)),
+            CheckState::Unchecked => (colors.input_background, colors.border, None),
         };
 
         let hover_bg = colors.ghost_element_hover;
@@ -114,9 +106,11 @@ impl RenderOnce for Checkbox {
             .border_color(border);
 
         if let Some(icon_name) = icon {
-            box_el = box_el.child(Icon::new(icon_name).size(IconSize::XSmall).color(
-                rgitui_theme::Color::Custom(colors.elevated_surface_background),
-            ));
+            box_el = box_el.child(
+                Icon::new(icon_name)
+                    .size(IconSize::XSmall)
+                    .color(rgitui_theme::Color::Custom(colors.on_accent)),
+            );
         }
 
         // Labeled variant: the whole row is the hit target, padded to exceed the

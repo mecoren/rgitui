@@ -20,13 +20,14 @@ use gpui::Animation;
 /// How long a transition runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MotionDuration {
-    /// 100ms. Small things near the pointer: menus, tooltips, a chevron
+    /// 83ms. Hover and press feedback, following Fluent's fast fade.
+    Hover,
+    /// 167ms. Small things near the pointer: menus, tooltips, a chevron
     /// turning, a toggle's state change.
     Fast,
-    /// 150ms. Surfaces that enter: popovers, dialogs, toasts, the palette.
-    /// Zed's `AnimationDuration::Fast`.
+    /// 167ms. Surfaces that enter: popovers, dialogs, toasts, the palette.
     Standard,
-    /// 200ms. Something that travels across a surface: an indicator moving
+    /// 250ms. Something that travels across a surface: an indicator moving
     /// between tabs, a panel opening. The ceiling for anything a user waits on.
     Slow,
 }
@@ -34,9 +35,9 @@ pub enum MotionDuration {
 impl MotionDuration {
     pub const fn millis(self) -> u64 {
         match self {
-            MotionDuration::Fast => 100,
-            MotionDuration::Standard => 150,
-            MotionDuration::Slow => 200,
+            MotionDuration::Hover => 83,
+            MotionDuration::Fast | MotionDuration::Standard => 167,
+            MotionDuration::Slow => 250,
         }
     }
 
@@ -54,31 +55,49 @@ impl From<MotionDuration> for Duration {
 /// The shape of a transition over its duration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MotionEasing {
-    /// Fast start, gentle stop (quintic ease-out). For anything appearing or
-    /// arriving: it responds at once and settles without overshoot.
+    /// Fluent's decelerating entrance: `cubic-bezier(0.33, 1, 0.68, 1)`.
     Enter,
-    /// Gentle start, fast finish (cubic ease-in). For the rare exit that is
-    /// not user-initiated, such as a toast timing out.
+    /// Fluent's accelerating exit: `cubic-bezier(0.7, 0, 1, 0.5)`.
     Exit,
-    /// Symmetric (cubic ease-in-out). For something moving from one place to
-    /// another while staying on screen: an indicator, a chevron turning.
+    /// Fluent's curve for something moving between two places:
+    /// `cubic-bezier(0.33, 0, 0.1, 1)`.
     Move,
+}
+
+/// A CSS cubic-bezier timing function sampled at `t`.
+fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let curve = |a: f32, b: f32, s: f32| {
+        let u = 1.0 - s;
+        3.0 * u * u * s * a + 3.0 * u * s * s * b + s * s * s
+    };
+    // Solve x(s) = t by bisection; these curves are monotonic in x.
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let mid = (low + high) / 2.0;
+        if curve(x1, x2, mid) < t {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    curve(y1, y2, (low + high) / 2.0)
 }
 
 impl MotionEasing {
     /// Maps linear progress `t` in `0..=1` to eased progress in `0..=1`.
     pub fn apply(self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
+        if t <= 0.0 {
+            return 0.0;
+        }
+        if t >= 1.0 {
+            return 1.0;
+        }
         match self {
-            MotionEasing::Enter => 1.0 - (1.0 - t).powi(5),
-            MotionEasing::Exit => t * t * t,
-            MotionEasing::Move => {
-                if t < 0.5 {
-                    4.0 * t * t * t
-                } else {
-                    1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
-                }
-            }
+            MotionEasing::Enter => bezier(0.33, 1.0, 0.68, 1.0, t),
+            MotionEasing::Exit => bezier(0.7, 0.0, 1.0, 0.5, t),
+            MotionEasing::Move => bezier(0.33, 0.0, 0.1, 1.0, t),
         }
     }
 }
@@ -113,13 +132,15 @@ mod tests {
     #[test]
     fn durations_stay_in_the_short_range() {
         for duration in [
+            MotionDuration::Hover,
             MotionDuration::Fast,
             MotionDuration::Standard,
             MotionDuration::Slow,
         ] {
-            assert!((100..=200).contains(&duration.millis()), "{duration:?}");
+            assert!((80..=250).contains(&duration.millis()), "{duration:?}");
         }
-        assert!(MotionDuration::Fast.millis() < MotionDuration::Standard.millis());
+        assert!(MotionDuration::Hover.millis() < MotionDuration::Fast.millis());
+        assert!(MotionDuration::Fast.millis() <= MotionDuration::Standard.millis());
         assert!(MotionDuration::Standard.millis() < MotionDuration::Slow.millis());
     }
 
@@ -140,9 +161,8 @@ mod tests {
 
     #[test]
     fn enter_front_loads_and_exit_back_loads() {
-        assert!(MotionEasing::Enter.apply(0.5) > 0.9);
-        assert!(MotionEasing::Exit.apply(0.5) < 0.2);
-        assert!((MotionEasing::Move.apply(0.5) - 0.5).abs() < 1e-6);
+        assert!(MotionEasing::Enter.apply(0.5) > 0.5);
+        assert!(MotionEasing::Exit.apply(0.5) < 0.5);
     }
 
     #[test]

@@ -7,13 +7,27 @@ use serde::{Deserialize, Serialize};
 pub struct ThemeColors {
     // -- Backgrounds --
     pub background: Hsla,
+    /// The window ground behind the shell. Transparent when the platform
+    /// draws a material such as Mica; otherwise [`Self::background`].
+    pub window_background: Hsla,
+    /// Title, tab and status bars, and side panels. May be translucent over
+    /// the window ground.
     pub surface_background: Hsla,
+    /// Popovers, menus and dialogs. Opaque, because their shadow is painted
+    /// underneath the whole surface.
     pub elevated_surface_background: Hsla,
+    /// The ground the diff and editors are drawn on.
     pub editor_background: Hsla,
+    /// Text fields, selects and other controls.
+    pub input_background: Hsla,
 
     // -- Borders --
     pub border: Hsla,
     pub border_variant: Hsla,
+    /// The extra bottom edge of a Fluent control, drawn over `border`.
+    pub control_edge: Hsla,
+    /// The stronger stroke around menus, dialogs and toasts.
+    pub border_strong: Hsla,
     pub border_focused: Hsla,
     pub border_selected: Hsla,
     pub border_disabled: Hsla,
@@ -29,6 +43,9 @@ pub struct ThemeColors {
     pub ghost_element_hover: Hsla,
     pub ghost_element_active: Hsla,
     pub ghost_element_selected: Hsla,
+    /// The fill of a selected list or table row. Argus uses the accent at 15%
+    /// rather than a text overlay, so selection reads as part of the accent.
+    pub selection_background: Hsla,
 
     // -- Text --
     pub text: Hsla,
@@ -63,6 +80,8 @@ pub struct ThemeColors {
 
     // -- Hint / badge backgrounds --
     pub hint_background: Hsla,
+    /// The dimming layer under dialogs.
+    pub scrim_background: Hsla,
 
     // -- Version control --
     pub vc_added: Hsla,

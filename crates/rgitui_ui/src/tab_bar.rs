@@ -100,8 +100,9 @@ impl RenderOnce for Tab {
         let mut tab = div()
             .id(self.id.clone())
             .group("tab")
+            .relative()
             .h_flex()
-            // Fill the bar so the active underline sits on the bar's bottom
+            // Fill the bar so the active indicator sits on the bar's bottom
             // edge instead of floating a pixel above it.
             .h_full()
             .px_2()
@@ -116,13 +117,8 @@ impl RenderOnce for Tab {
             tab = tab.hover(|s| s.bg(colors.ghost_element_hover));
         }
 
-        // The underline is always laid out, transparent on inactive tabs, so
-        // the label does not jump up a pixel when its tab becomes active.
-        tab = tab.border_b_2().border_color(if self.active {
-            colors.text_accent
-        } else {
-            colors.border_transparent
-        });
+        // The indicator is always laid out, transparent on inactive tabs, so
+        // its position never changes when the tab becomes active.
 
         if let Some(on_click) = self.on_click {
             tab = tab.on_click(on_click);
@@ -145,7 +141,12 @@ impl RenderOnce for Tab {
 
         tab = tab.child(
             Label::new(self.label)
-                .size(LabelSize::Small)
+                .size(LabelSize::Default)
+                .weight(if self.active {
+                    gpui::FontWeight::MEDIUM
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
                 .color(label_color)
                 .truncate(),
         );
@@ -190,6 +191,30 @@ impl RenderOnce for Tab {
                     .child(close_btn),
             );
         }
+
+        // Fluent's navigation mark: a short 3px accent bar above the bottom
+        // edge, never a full-width underline.
+        tab = tab.child(
+            div()
+                .absolute()
+                .bottom(px(2.))
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_row()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(16.))
+                        .h(px(3.))
+                        .rounded(px(2.))
+                        .bg(if self.active {
+                            colors.text_accent
+                        } else {
+                            colors.border_transparent
+                        }),
+                ),
+        );
 
         tab
     }

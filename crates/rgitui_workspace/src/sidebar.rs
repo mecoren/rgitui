@@ -225,7 +225,7 @@ const SIDEBAR_LIST_MIN_VISIBLE_ROWS: f32 = 3.0;
 /// measured the panel.
 const SIDEBAR_UNMEASURED_VIEWPORT_HEIGHT: f32 = 640.0;
 /// Height of the "No tags"/"Working tree clean"-style placeholder rows.
-const SIDEBAR_EMPTY_ROW_HEIGHT: f32 = 28.0;
+const SIDEBAR_EMPTY_ROW_HEIGHT: f32 = 30.0;
 /// Height of the rule between the ref sections and the file-change sections:
 /// a 1px line plus 4px of margin above and below.
 const SIDEBAR_SEPARATOR_HEIGHT: f32 = 9.0;
@@ -1635,7 +1635,7 @@ impl Sidebar {
                 this.toggle_kind_visibility(section, kind, cx);
             }))
             .child({
-                let label = Label::new(text).size(LabelSize::XSmall).color(if hidden {
+                let label = Label::new(text).size(LabelSize::Small).color(if hidden {
                     Color::Muted
                 } else {
                     Self::file_change_color(kind)
@@ -2008,18 +2008,18 @@ impl Sidebar {
             .popover_frame("branch-filter-popover", BRANCH_FILTER_POPOVER_WIDTH, cx)
             .child(
                 Label::new(title)
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Default),
             )
             .child(
                 Label::new(t!("common.name"))
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted),
             )
             .child(div().w_full().child(editor))
             .child(
                 Label::new(t!("sidebar.sort.last_used"))
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted),
             );
 
@@ -2055,15 +2055,13 @@ impl Sidebar {
                                 .color(Color::Accent),
                         )
                     }))
-                    .child(
-                        Label::new(age_filter.label())
-                            .size(LabelSize::XSmall)
-                            .color(if selected {
-                                Color::Accent
-                            } else {
-                                Color::Default
-                            }),
-                    ),
+                    .child(Label::new(age_filter.label()).size(LabelSize::Small).color(
+                        if selected {
+                            Color::Accent
+                        } else {
+                            Color::Default
+                        },
+                    )),
             );
         }
 
@@ -2102,7 +2100,7 @@ impl Sidebar {
                     )
                     .child(
                         Label::new(t!("sidebar.only_mine"))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Default),
                     ),
             );
@@ -2144,7 +2142,7 @@ impl Sidebar {
         self.popover_frame("change-list-popover", CHANGE_LIST_POPOVER_WIDTH, cx)
             .child(
                 Label::new(title)
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Default),
             )
             .child(
@@ -2166,7 +2164,7 @@ impl Sidebar {
             )
             .child(
                 Label::new(t!("sidebar.change_list_hint"))
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted),
             )
     }
@@ -2475,6 +2473,7 @@ struct RowStyle {
     active_bg: Hsla,
     selected_bg: Hsla,
     focus_border: Hsla,
+    accent: Hsla,
     transparent: Hsla,
     panel_bg: Hsla,
 }
@@ -2488,6 +2487,7 @@ impl RowStyle {
             active_bg: colors.ghost_element_active,
             selected_bg: colors.ghost_element_selected,
             focus_border: colors.border_focused,
+            accent: colors.accent,
             transparent: colors.border_transparent,
             panel_bg: colors.panel_background,
         }
@@ -2513,6 +2513,7 @@ impl RowStyle {
             self.hover_bg
         };
         let active_bg = self.active_bg;
+        let accent = self.accent;
         div()
             .id(id)
             .group(ROW_GROUP)
@@ -2521,12 +2522,14 @@ impl RowStyle {
             .w_full()
             .h(px(self.height))
             .flex_shrink_0()
+            .mx(px(4.))
             .pl(indent)
             .pr(px(6.))
             .gap(px(4.))
+            .rounded_small()
             .border_1()
             .border_color(if cursor {
-                self.focus_border
+                self.focus_border.opacity(0.55)
             } else {
                 self.transparent
             })
@@ -2535,6 +2538,18 @@ impl RowStyle {
             .hover(move |s| s.bg(hover_bg))
             .active(move |s| s.bg(active_bg))
             .cursor_pointer()
+            .when(selected, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(3.))
+                        .rounded(px(2.))
+                        .bg(accent),
+                )
+            })
     }
 
     /// Actions revealed while the pointer is over the row.
@@ -2589,9 +2604,9 @@ fn row_glyph(glyph: Option<gpui::AnyElement>) -> gpui::Div {
 fn row_name(text: SharedString, color: Color, emphasized: bool) -> gpui::Div {
     div().flex_1().min_w_0().child(
         Label::new(text)
-            .size(LabelSize::XSmall)
+            .size(LabelSize::Default)
             .color(color)
-            .when(emphasized, |label| label.weight(gpui::FontWeight::SEMIBOLD))
+            .when(emphasized, |label| label.weight(gpui::FontWeight::MEDIUM))
             .truncate(),
     )
 }
@@ -2631,7 +2646,7 @@ fn ahead_behind_label(ahead: usize, behind: usize) -> Option<gpui::Div> {
     Some(
         div().flex_shrink_0().child(
             Label::new(SharedString::from(text))
-                .size(LabelSize::XSmall)
+                .size(LabelSize::Small)
                 .color(Color::Muted),
         ),
     )
@@ -2657,7 +2672,7 @@ fn header_count(text: SharedString, highlighted: bool) -> gpui::Div {
         .justify_end()
         .child(
             Label::new(text)
-                .size(LabelSize::XSmall)
+                .size(LabelSize::Small)
                 .color(if highlighted {
                     Color::Accent
                 } else {
@@ -2675,7 +2690,7 @@ fn empty_row(text: SharedString) -> gpui::Div {
         .pl(px(1. + ROW_INSET + ROW_GLYPH_WIDTH + 4.))
         .child(
             Label::new(text)
-                .size(LabelSize::XSmall)
+                .size(LabelSize::Small)
                 .color(Color::Placeholder),
         )
 }
@@ -2780,7 +2795,8 @@ impl Sidebar {
             .child(
                 div().flex_shrink_0().child(
                     Label::new(title)
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Default)
+                        .weight(gpui::FontWeight::MEDIUM)
                         .color(Color::Muted),
                 ),
             )
@@ -2806,7 +2822,7 @@ impl Render for Sidebar {
         let colors = cx.colors().clone();
         let compactness = cx.global::<SettingsState>().settings().compactness;
         let item_h = f32::from(rgitui_theme::scaled_px(
-            compactness.spacing(24.0),
+            compactness.spacing(rgitui_theme::Metrics::ROW_HEIGHT),
             window.rem_size(),
         ));
         let list_heights = self.plan_list_heights(item_h);
@@ -3119,7 +3135,7 @@ impl Sidebar {
                     )))
                     .child(
                         Label::new(t!("sidebar.branch.pull_request", number = number))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Accent),
                     ),
             );
@@ -3272,7 +3288,7 @@ impl Sidebar {
                             .child(row_glyph(None))
                             .child(
                                 div().flex_shrink_0().max_w(relative(0.6)).child(
-                                    Label::new(name.clone()).size(LabelSize::XSmall).truncate(),
+                                    Label::new(name.clone()).size(LabelSize::Small).truncate(),
                                 ),
                             )
                             .child(row_name(short, Color::Muted, false))
@@ -3863,7 +3879,7 @@ impl Sidebar {
             .child(
                 div().flex_shrink_0().max_w(relative(0.6)).child(
                     Label::new(name.clone())
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .when(worktree.is_current, |label| {
                             label.weight(gpui::FontWeight::SEMIBOLD)
                         })
@@ -3889,7 +3905,7 @@ impl Sidebar {
         if worktree.is_missing {
             second_line = second_line.child(
                 Label::new(t!("sidebar.worktree.missing"))
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Warning)
                     .truncate(),
             );
@@ -3906,7 +3922,7 @@ impl Sidebar {
                     } else {
                         rgitui_i18n::tp!("sidebar.worktree.files", summary.files)
                     })
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted),
                 ),
             );
@@ -3923,7 +3939,7 @@ impl Sidebar {
                             "sidebar.worktree.conflicts",
                             summary.conflicted
                         ))
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Error),
                     ),
                 );
@@ -3940,7 +3956,7 @@ impl Sidebar {
                 second_line = second_line.child(
                     div().flex_shrink_0().child(
                         Label::new(crate::time::format_relative_time_abbreviated(edited))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),
                 );
@@ -4088,7 +4104,7 @@ impl Sidebar {
                         kind.short_code(),
                         count
                     )))
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Self::file_change_color(*kind)),
                 );
                 has_breakdown = true;
@@ -4350,13 +4366,13 @@ impl FileRowContext {
             })
             .child(row_glyph(Some(
                 Label::new(kind.short_code())
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Sidebar::file_change_color(kind))
                     .into_any_element(),
             )))
             .child(div().flex_1().min_w_0().child({
                 let label = Label::new(file_name)
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Sidebar::file_name_color(kind))
                     .truncate();
                 if kind == FileChangeKind::Deleted {
@@ -4565,7 +4581,7 @@ impl Sidebar {
                                 Color::Muted
                             }),
                     )
-                    .child(Label::new(item.label).size(LabelSize::XSmall).color(
+                    .child(Label::new(item.label).size(LabelSize::Small).color(
                         if item.destructive {
                             Color::Deleted
                         } else {
@@ -5500,7 +5516,7 @@ mod popover_view_tests {
         // The eight section headers: Branches and Remotes are open and empty
         // (a placeholder row each), the separator, then the Staged header and
         // its "src/" directory row; the file row is next.
-        let item_h = 24.0;
+        let item_h = rgitui_theme::Metrics::ROW_HEIGHT;
         let file_row_top = item_h
             + super::SIDEBAR_EMPTY_ROW_HEIGHT
             + item_h

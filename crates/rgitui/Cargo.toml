@@ -57,6 +57,15 @@ rgitui_test_support.workspace = true
 [build-dependencies]
 winresource = "0.1.31"
 
+# Reads the Windows build number before asking DWM for Mica; Mica needs Windows
+# 11 22H2 (build 22621). Already in the lockfile through gpui.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_SystemInformation",
+  "Wdk_System_SystemServices",
+] }
+
 [package.metadata.deb]
 maintainer = "Noah Clarkson <noah@noahbclarkson.com>"
 copyright = "MIT, Noah Clarkson"

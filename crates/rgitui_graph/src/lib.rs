@@ -260,8 +260,8 @@ const SHORT_HASH_COLUMN_WIDTH: f32 = 80.0;
 /// mirrors with a spacer so the message column ends at the same place.
 const HEADER_BUTTONS_WIDTH: f32 = 3.0 * 22.0 + 8.0;
 /// Height of a commit row and of the header, at the default UI font size.
-const ROW_HEIGHT: f32 = 32.0;
-const HEADER_HEIGHT: f32 = 26.0;
+const ROW_HEIGHT: f32 = 30.0;
+const HEADER_HEIGHT: f32 = 34.0;
 /// How often relative dates are redrawn while the graph is on screen.
 const DATE_TICK: Duration = Duration::from_secs(60);
 /// How far from the right edge of a clipped graph column lanes start fading.
@@ -2541,7 +2541,7 @@ impl Render for GraphView {
                         .border_color(colors.border_variant)
                         .child(
                             Label::new(t!("graph.title"))
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Muted),
                         ),
                 )
@@ -2803,7 +2803,7 @@ impl Render for GraphView {
                         .child(
                             div().size_full().overflow_hidden().h_flex().child(
                                 Label::new(t!("graph.title"))
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Muted),
                             ),
                         )
@@ -2827,7 +2827,7 @@ impl Render for GraphView {
             .child(
                 div().w(px(hash_col_width)).flex_shrink_0().child(
                     Label::new(t!("graph.column.hash"))
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Muted),
                 ),
             )
@@ -2847,14 +2847,14 @@ impl Render for GraphView {
                         .gap_2()
                         .child(
                             Label::new(t!("graph.column.message"))
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
                         .when(my_commits_active, |el| {
                             el.child(
                                 div().min_w_0().child(
                                     Label::new(t!("graph.my_commits.active"))
-                                        .size(LabelSize::XSmall)
+                                        .size(LabelSize::Small)
                                         .color(Color::Accent)
                                         .truncate(),
                                 ),
@@ -2863,7 +2863,7 @@ impl Render for GraphView {
                         .children(author_kind_label.map(|label| {
                             div().min_w_0().child(
                                 Label::new(label)
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Accent)
                                     .truncate(),
                             )
@@ -2883,7 +2883,7 @@ impl Render for GraphView {
                     .items_center()
                     .child(
                         Label::new(t!("graph.column.author"))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
                     .child(
@@ -2912,7 +2912,7 @@ impl Render for GraphView {
                     .items_center()
                     .child(
                         Label::new(t!("graph.column.date"))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
                     .child(
@@ -3136,7 +3136,10 @@ impl Render for GraphView {
                         let row_base_bg = if is_head_row {
                             head_row_bg
                         } else {
-                            panel_bg
+                            // The graph root already paints the panel surface.
+                            // Repeating it here would stack two translucent
+                            // layers in the Argus theme and lighten every row.
+                            colors.border_transparent
                         };
                         let bg = if selected {
                             selected_bg
@@ -3532,7 +3535,7 @@ impl Render for GraphView {
                         row = row.child(
                             div().w(px(hash_col_width)).flex_shrink_0().code_font_family(cx).child(
                                 Label::new(hash_display)
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Muted)
                                     .weight(gpui::FontWeight::MEDIUM)
                                     .truncate(),
@@ -3554,7 +3557,7 @@ impl Render for GraphView {
                             // it takes whatever the chips leave and truncates last.
                             message_col = message_col.child(
                                 div().flex_1().min_w_0().child(
-                                    Label::new(summary).size(LabelSize::Small).truncate(),
+                                    Label::new(summary).size(LabelSize::Default).truncate(),
                                 ),
                             );
 
@@ -3628,7 +3631,7 @@ impl Render for GraphView {
                                     .child(
                                         div().min_w_0().child(
                                             Label::new(author_display)
-                                                .size(LabelSize::XSmall)
+                                                .size(LabelSize::Small)
                                                 .color(Color::Muted)
                                                 .truncate(),
                                         ),
@@ -3655,7 +3658,7 @@ impl Render for GraphView {
                                     })
                                     .child(
                                         Label::new(time_str)
-                                            .size(LabelSize::XSmall)
+                                            .size(LabelSize::Small)
                                             .color(Color::Muted)
                                             .truncate(),
                                     ),
@@ -3789,7 +3792,7 @@ impl Render for GraphView {
                 .child(div().flex_1().child(self.search_editor.clone()))
                 .child(
                     Label::new(match_count_text)
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(match_count_color),
                 )
                 .child(
@@ -3865,7 +3868,7 @@ impl Render for GraphView {
                     )
                     .child(
                         Label::new(t!("graph.load_more"))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
             };
@@ -4012,7 +4015,7 @@ impl Render for GraphView {
                 .child(
                     div().px(px(10.)).py(px(4.)).child(
                         Label::new(t!("graph.display.title"))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),
                 )
@@ -4056,11 +4059,11 @@ impl Render for GraphView {
                                 .size(IconSize::XSmall)
                                 .color(Color::Muted),
                         )
-                        .child(Label::new(t!("graph.display.sha_length")).size(LabelSize::XSmall))
+                        .child(Label::new(t!("graph.display.sha_length")).size(LabelSize::Small))
                         .child(div().flex_1())
                         .child(
                             Label::new(sha_length_label)
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Muted),
                         ),
                 )
@@ -4093,7 +4096,7 @@ impl Render for GraphView {
                         })
                         .child(Checkbox::new("cb-subject-col", subject_state))
                         .child(
-                            Label::new(t!("graph.display.subject_column")).size(LabelSize::XSmall),
+                            Label::new(t!("graph.display.subject_column")).size(LabelSize::Small),
                         ),
                 )
                 .child(
@@ -4119,7 +4122,7 @@ impl Render for GraphView {
                         })
                         .child(Checkbox::new("cb-author-col", author_state))
                         .child(
-                            Label::new(t!("graph.display.author_column")).size(LabelSize::XSmall),
+                            Label::new(t!("graph.display.author_column")).size(LabelSize::Small),
                         ),
                 )
                 .child(
@@ -4145,9 +4148,7 @@ impl Render for GraphView {
                                 .ok();
                         })
                         .child(Checkbox::new("cb-author-email", author_email_state))
-                        .child(
-                            Label::new(t!("graph.display.author_email")).size(LabelSize::XSmall),
-                        ),
+                        .child(Label::new(t!("graph.display.author_email")).size(LabelSize::Small)),
                 )
                 .child(
                     div()
@@ -4171,7 +4172,7 @@ impl Render for GraphView {
                                 .ok();
                         })
                         .child(Checkbox::new("cb-date-col", date_state))
-                        .child(Label::new(t!("graph.display.date_column")).size(LabelSize::XSmall)),
+                        .child(Label::new(t!("graph.display.date_column")).size(LabelSize::Small)),
                 )
                 .child(
                     div()
@@ -4196,7 +4197,7 @@ impl Render for GraphView {
                         })
                         .child(Checkbox::new("cb-absolute-dates", absolute_dates_state))
                         .child(
-                            Label::new(t!("graph.display.absolute_dates")).size(LabelSize::XSmall),
+                            Label::new(t!("graph.display.absolute_dates")).size(LabelSize::Small),
                         ),
                 )
                 .child(
@@ -4221,7 +4222,7 @@ impl Render for GraphView {
                                 .ok();
                         })
                         .child(Checkbox::new("cb-avatars", avatars_state))
-                        .child(Label::new(t!("graph.display.avatars")).size(LabelSize::XSmall)),
+                        .child(Label::new(t!("graph.display.avatars")).size(LabelSize::Small)),
                 )
                 .children(
                     [
@@ -4260,15 +4261,11 @@ impl Render for GraphView {
                                         .color(Color::Accent),
                                 )
                             }))
-                            .child(
-                                Label::new(label)
-                                    .size(LabelSize::XSmall)
-                                    .color(if selected {
-                                        Color::Default
-                                    } else {
-                                        Color::Muted
-                                    }),
-                            )
+                            .child(Label::new(label).size(LabelSize::Small).color(if selected {
+                                Color::Default
+                            } else {
+                                Color::Muted
+                            }))
                     }),
                 )
                 .child(
@@ -4300,7 +4297,7 @@ impl Render for GraphView {
                                 .ok();
                         })
                         .child(Checkbox::new("cb-graph-lanes", graph_lanes_state))
-                        .child(Label::new(t!("graph.display.lanes")).size(LabelSize::XSmall)),
+                        .child(Label::new(t!("graph.display.lanes")).size(LabelSize::Small)),
                 )
                 .child(
                     div()
@@ -4324,7 +4321,7 @@ impl Render for GraphView {
                                 .ok();
                         })
                         .child(Checkbox::new("cb-ref-badges", ref_badges_state))
-                        .child(Label::new(t!("graph.display.badges")).size(LabelSize::XSmall)),
+                        .child(Label::new(t!("graph.display.badges")).size(LabelSize::Small)),
                 );
 
             container =
@@ -4667,7 +4664,7 @@ fn render_working_tree_row(params: WorkingTreeRowParams) -> gpui::AnyElement {
                 )
                 .child(
                     Label::new(hash_label)
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(if is_current_worktree || is_orphan_worktree {
                             Color::Warning
                         } else {
@@ -4731,14 +4728,14 @@ fn render_working_tree_row(params: WorkingTreeRowParams) -> gpui::AnyElement {
                 if index > 0 {
                     message_col = message_col.child(
                         Label::new(SharedString::new_static("·"))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted),
                     );
                 }
                 message_col = message_col.child(
                     div()
                         .flex_shrink_0()
-                        .child(Label::new(text).size(LabelSize::XSmall).color(Color::Muted)),
+                        .child(Label::new(text).size(LabelSize::Small).color(Color::Muted)),
                 );
             }
             // A conflict blocks committing, so it keeps a colour.
@@ -4749,7 +4746,7 @@ fn render_working_tree_row(params: WorkingTreeRowParams) -> gpui::AnyElement {
                             "graph.working_tree.conflicted",
                             count = conflicted_count
                         ))
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Error),
                     ),
                 );

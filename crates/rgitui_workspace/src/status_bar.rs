@@ -157,7 +157,7 @@ impl StatusBar {
             .flex_shrink_0()
             .gap(px(4.))
             .child(Icon::new(icon).size(IconSize::XSmall).color(color))
-            .child(Label::new(text).size(LabelSize::XSmall).color(color))
+            .child(Label::new(text).size(LabelSize::Small).color(color))
     }
 
     fn render_left_section(&mut self, colors: &rgitui_theme::ThemeColors) -> gpui::Div {
@@ -273,7 +273,7 @@ impl StatusBar {
                     .children(indicator)
                     .child(
                         Label::new(SharedString::from(msg.replace('\n', " ")))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(msg_color)
                             .truncate(),
                     )
@@ -329,7 +329,7 @@ impl StatusBar {
                 .child(
                     div().min_w_0().child(
                         Label::new(shown)
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted)
                             .truncate_start(),
                     ),

@@ -650,12 +650,17 @@ impl Render for ShortcutsHelp {
             .child(body)
             .child(footer);
 
-        overlay("shortcuts-help-backdrop", OverlayPlacement::Center, modal)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.dismiss(cx)),
-            )
-            .into_any_element()
+        overlay(
+            "shortcuts-help-backdrop",
+            OverlayPlacement::Center,
+            modal,
+            cx,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.dismiss(cx)),
+        )
+        .into_any_element()
     }
 }
 

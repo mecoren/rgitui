@@ -9,7 +9,7 @@
 //! entrance motion (none under Reduce Motion).
 
 use gpui::prelude::*;
-use gpui::{div, relative, AnyElement, App, Div, ElementId, SharedString, Stateful, Window};
+use gpui::{div, px, relative, AnyElement, App, Div, ElementId, SharedString, Stateful, Window};
 use rgitui_theme::{modal_backdrop, ActiveTheme, Color, StyledExt};
 
 use crate::{EnterFrom, Icon, IconName, IconSize, Label, MotionExt};
@@ -45,6 +45,7 @@ pub fn overlay(
     id: impl Into<ElementId>,
     placement: OverlayPlacement,
     card: Stateful<Div>,
+    cx: &App,
 ) -> Stateful<Div> {
     let id: ElementId = id.into();
     let entrance = ElementId::from(SharedString::from(format!("{id}-entrance")));
@@ -57,7 +58,7 @@ pub fn overlay(
         .size_full()
         .flex()
         .justify_center()
-        .bg(modal_backdrop());
+        .bg(modal_backdrop(cx));
     let backdrop = match placement {
         OverlayPlacement::Center => backdrop.items_center(),
         OverlayPlacement::Top => backdrop.items_start().pt(relative(0.12)),
@@ -121,9 +122,9 @@ impl RenderOnce for OverlayHeader {
             .flex_none()
             .items_start()
             .gap_2()
-            .px_4()
-            .pt_3()
-            .pb_2()
+            .px(px(24.))
+            .pt(px(22.))
+            .pb(px(16.))
             .when(self.divider, |row| row.border_b_1().border_color(border))
             .when_some(self.icon, |row, icon| {
                 // Nudge the icon onto the title's first line.
@@ -139,7 +140,7 @@ impl RenderOnce for OverlayHeader {
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
-                    .child(Label::new(self.title).title())
+                    .child(Label::new(self.title).heading())
                     .when_some(self.description, |col, description| {
                         col.child(Label::new(description).body().color(Color::Muted))
                     }),

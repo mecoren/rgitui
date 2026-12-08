@@ -4,7 +4,7 @@ use gpui::{
     MouseDownEvent, Render, SharedString, StyleRefinement, Window,
 };
 use rgitui_i18n::{t, tp};
-use rgitui_theme::{ActiveTheme, Color, StyledExt};
+use rgitui_theme::{ActiveTheme, Color, StyledExt, UI_LINE_HEIGHT};
 use rgitui_ui::{
     Button, ButtonSize, ButtonStyle, Icon, IconButton, IconName, IconSize, Label, LabelSize,
     Scrollbar, Tab, TabBar, Tooltip,
@@ -149,7 +149,7 @@ fn fit_side_panels(
 
 /// The `font_size` setting's default, and the size at which the interface
 /// renders exactly as it did before the setting was wired up.
-const DEFAULT_UI_FONT_SIZE: u32 = 14;
+const DEFAULT_UI_FONT_SIZE: u32 = 13;
 
 /// GPUI's default rem size, which the component library's `rems()` values were
 /// authored against.
@@ -284,6 +284,7 @@ impl Workspace {
             .key_context(self.workspace_key_context(cx))
             .size_full()
             .font(ui_font)
+            .line_height(gpui::relative(UI_LINE_HEIGHT))
             // gpui's default text colour is black; text anywhere below that
             // sets none of its own must still read on the theme's background.
             .text_color(cx.colors().text)
@@ -429,6 +430,13 @@ impl Render for Workspace {
         {
             cx.set_global(rgitui_theme::UiFont(ui_font.clone()));
         }
+        let display_font = self.cached_ui_font.display_font(cx);
+        if cx
+            .try_global::<rgitui_theme::DisplayFont>()
+            .is_none_or(|published| published.0 != display_font)
+        {
+            cx.set_global(rgitui_theme::DisplayFont(display_font));
+        }
 
         // The home screen: with no tabs, or over them on request.
         if self.home_shown() {
@@ -441,7 +449,7 @@ impl Render for Workspace {
                 window.focus(&self.focus.home_focus, cx);
             }
             let root = self
-                .workspace_root(cx, ui_font.clone(), colors.background)
+                .workspace_root(cx, ui_font.clone(), workspace_background(cx))
                 .track_focus(&self.focus.home_focus);
             let body = div()
                 .id("workspace-body")
@@ -873,7 +881,9 @@ impl Render for Workspace {
         let detached_head_banner =
             detached_head.map(|head| self.render_detached_head_banner(head, cx));
 
-        let root = self.workspace_root(cx, ui_font, colors.background).v_flex();
+        let root = self
+            .workspace_root(cx, ui_font, workspace_background(cx))
+            .v_flex();
 
         let title_bar = {
             let title = TitleBar::new(repo_name.clone(), branch_name.clone())
@@ -3201,18 +3211,11 @@ fn panel_tab(
     let focus_bg = colors.ghost_element_selected;
     div()
         .id(id)
+        .relative()
         .h_flex()
         .h_full()
-        .px(px(6.))
+        .px(px(8.))
         .min_w_0()
-        .border_b_2()
-        .border_color(if active {
-            colors.text_accent
-        } else {
-            colors.border_transparent
-        })
-        // A tab stop, so Tab reaches the strip and Enter or Space picks the
-        // focused tab; the keyboard's place shows as a fill.
         .when(enabled, |el| {
             el.tab_index(0).focus_visible(move |s| s.bg(focus_bg))
         })
@@ -3222,7 +3225,12 @@ fn panel_tab(
         })
         .child(
             Label::new(label)
-                .size(LabelSize::XSmall)
+                .size(LabelSize::Default)
+                .weight(if active {
+                    gpui::FontWeight::MEDIUM
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
                 .color(if !enabled {
                     Color::Disabled
                 } else if active {
@@ -3232,6 +3240,33 @@ fn panel_tab(
                 })
                 .truncate(),
         )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(2.))
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_row()
+                .justify_center()
+                .child(div().w(px(16.)).h(px(3.)).rounded(px(2.)).bg(if active {
+                    colors.text_accent
+                } else {
+                    colors.border_transparent
+                })),
+        )
+}
+
+fn workspace_background(cx: &App) -> gpui::Hsla {
+    let colors = cx.colors();
+    if cx
+        .try_global::<rgitui_theme::WindowMaterial>()
+        .is_some_and(|material| material.mica)
+    {
+        colors.window_background
+    } else {
+        colors.background
+    }
 }
 
 /// The 2px accent line across the top of the panel holding keyboard focus.

@@ -792,7 +792,7 @@ impl Render for ThemeEditorDialog {
         // No click-outside dismiss here, unlike the small dialogs: a stray
         // click would throw away every colour edited so far. Cancel and Esc
         // are deliberate.
-        overlay("theme-editor-backdrop", OverlayPlacement::Center, card).into_any_element()
+        overlay("theme-editor-backdrop", OverlayPlacement::Center, card, cx).into_any_element()
     }
 }
 

@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{div, AnyElement, App, SharedString, Window};
+use gpui::{div, px, AnyElement, App, SharedString, Window};
 use rgitui_theme::Color;
 
 use crate::{Icon, IconName, IconSize, Label, LabelSize};
@@ -54,16 +54,17 @@ impl RenderOnce for SectionHeader {
             .flex_row()
             .items_center()
             .w_full()
-            .h_6()
+            .h(px(28.))
             .px_2()
             .gap_1p5()
             .when_some(self.icon, |row, icon| {
-                row.child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
+                row.child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
             })
             .child(
                 div().flex_1().min_w_0().child(
                     Label::new(self.label)
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Default)
+                        .weight(gpui::FontWeight::MEDIUM)
                         .color(Color::Muted)
                         .truncate(),
                 ),
@@ -71,7 +72,7 @@ impl RenderOnce for SectionHeader {
             .when_some(self.count, |row, count| {
                 row.child(
                     Label::new(count)
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Muted)
                         .single_line(),
                 )

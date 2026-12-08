@@ -396,7 +396,7 @@ impl Render for Select {
             .bg(if self.disabled {
                 colors.element_disabled
             } else {
-                colors.editor_background
+                colors.input_background
             })
             .focus_visible({
                 let focused = colors.border_focused;
@@ -488,15 +488,28 @@ impl Render for Select {
                     "select-option".into(),
                     index as u64,
                 ))
+                .relative()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(6.))
-                .px(px(8.))
-                .py(px(4.))
-                .rounded_medium()
+                .h(rems_from_px(rgitui_theme::Metrics::MENU_ROW_HEIGHT))
+                .px(px(rgitui_theme::Metrics::CELL_PADDING_X))
+                .rounded(Radius::SMALL)
                 .when(is_highlighted && !disabled, |el| {
-                    el.bg(colors.ghost_element_selected)
+                    el.bg(colors.ghost_element_hover)
+                })
+                .when(is_selected, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(4.))
+                            .top(px(7.))
+                            .bottom(px(7.))
+                            .w(px(3.))
+                            .rounded(px(2.))
+                            .bg(colors.accent),
+                    )
                 })
                 .when_some(option.icon, |el, icon| {
                     el.child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))

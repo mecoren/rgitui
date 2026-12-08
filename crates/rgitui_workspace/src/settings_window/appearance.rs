@@ -19,7 +19,7 @@ use rgitui_theme::{
 };
 use rgitui_ui::{
     Button, ButtonSize, ButtonStyle, CheckState, Checkbox, Icon, IconName, IconSize, Label, Select,
-    SelectEvent, SelectOption, TextInput, TextInputEvent,
+    SelectEvent, SelectOption, Switch, TextInput, TextInputEvent,
 };
 
 use super::events::SettingsViewEvent;
@@ -667,15 +667,7 @@ impl SettingsView {
                         t!("settings.appearance.fonts.ligatures.description"),
                     )))
                     .child(
-                        Checkbox::new(
-                            "code-ligatures-toggle",
-                            if ligatures {
-                                CheckState::Checked
-                            } else {
-                                CheckState::Unchecked
-                            },
-                        )
-                        .on_click(cx.listener(
+                        Switch::new("code-ligatures-toggle", ligatures).on_click(cx.listener(
                             |this, _: &ClickEvent, _, cx| {
                                 this.toggle_code_ligatures(cx);
                             },

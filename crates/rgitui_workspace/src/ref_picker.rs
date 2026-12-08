@@ -347,7 +347,7 @@ impl Render for RefPicker {
             .w(px(560.))
             .max_w(gpui::relative(0.9))
             .child(self.picker.clone());
-        rgitui_ui::overlay("ref-picker", rgitui_ui::OverlayPlacement::Top, card)
+        rgitui_ui::overlay("ref-picker", rgitui_ui::OverlayPlacement::Top, card, cx)
             .track_focus(&self.focus_handle)
             .map(|el| keymap::bind_actions(el, "RefPicker", &["Menu"], cx, Self::dispatch_command))
             .on_mouse_down(

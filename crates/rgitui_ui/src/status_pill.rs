@@ -163,7 +163,7 @@ impl RenderOnce for StatusPill {
                 )
             })
             .when(has_detail, |this| {
-                this.min_h(rgitui_theme::rems_from_px(30.))
+                this.min_h(rgitui_theme::rems_from_px(26.))
             })
     }
 }

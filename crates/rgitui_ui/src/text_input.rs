@@ -1193,9 +1193,9 @@ impl Render for TextInput {
         let inactive = self.disabled || self.read_only;
         let border_color = if self.invalid && !self.disabled {
             cx.status().error
-        } else if is_focused && !self.disabled {
-            colors.border_focused
         } else {
+            // Focus is shown by the 2px accent edge below; the outline stays
+            // the resting stroke (Fluent's focus treatment).
             colors.border
         };
         // Hover only firms up the resting border. Using the focus colour here
@@ -1207,7 +1207,7 @@ impl Render for TextInput {
         let bg = if inactive {
             colors.element_disabled
         } else {
-            colors.editor_background
+            colors.input_background
         };
         let font_size = self.font_size(window);
         let line_height = self.line_height(window);
@@ -1408,6 +1408,19 @@ impl Render for TextInput {
                             cx.stop_propagation();
                             this.clear_from_button(window, cx);
                         })),
+                )
+            })
+            .when(is_focused && !self.disabled && !self.invalid, |el| {
+                // Fluent's focus edge: 2px of accent along the bottom, inside
+                // the border, so the box does not grow.
+                el.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(2.))
+                        .bg(colors.accent),
                 )
             })
     }

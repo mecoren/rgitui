@@ -82,6 +82,25 @@ fn main_window_placement(
     }
 }
 
+/// Whether DWM can draw a Mica backdrop: Windows 11 22H2 (build 22621) or
+/// later. Checked before asking for it, because the renderer clears the window
+/// transparent for Mica and an unsupported system would show through.
+#[cfg(target_os = "windows")]
+fn mica_supported() -> bool {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+    let mut version: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
+    version.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+    let status = unsafe { RtlGetVersion(&mut version) };
+    status == 0 && version.dwBuildNumber >= 22621
+}
+
+#[cfg(not(target_os = "windows"))]
+fn mica_supported() -> bool {
+    false
+}
+
 /// How long the window has to stay put before its placement is recorded.
 /// Moving or resizing reports bounds many times a second, and every change
 /// to the settings redraws every window.
@@ -613,6 +632,12 @@ fn main() {
                 (splash, display, true)
             }
         };
+        // Argus draws over a Mica material on Windows 11; older systems stay
+        // opaque. Screenshot runs force the opaque path, because PrintWindow
+        // cannot capture the composited material.
+        let mica = mica_supported() && std::env::var_os("RGITUI_OPAQUE_WINDOW").is_none();
+        cx.set_global(rgitui_theme::WindowMaterial { mica });
+
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(rgitui_settings::channel::display_name().into()),
@@ -627,6 +652,11 @@ fn main() {
             }),
             window_decorations: Some(gpui::WindowDecorations::Server),
             window_bounds: Some(WindowBounds::Windowed(window_bounds)),
+            window_background: if mica {
+                WindowBackgroundAppearance::MicaBackdrop
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
             display_id,
             focus: true,
             show: true,
