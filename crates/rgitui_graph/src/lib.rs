@@ -3280,7 +3280,13 @@ impl Render for GraphView {
                                     .w(px(3.))
                                     .h_full()
                                     .flex_shrink_0()
-                                    .bg(left_tab_color),
+                                    .py(px(8.))
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .rounded(px(2.))
+                                            .bg(left_tab_color),
+                                    ),
                             )
                             .child(div().w(px(5.)).flex_shrink_0());
 
