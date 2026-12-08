@@ -5664,7 +5664,6 @@ dependencies = [
 name = "rgitui_i18n"
 version = "0.6.0"
 dependencies = [
- "dirs",
  "gpui",
  "log",
  "parking_lot",

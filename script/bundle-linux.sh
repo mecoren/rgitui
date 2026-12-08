@@ -21,6 +21,9 @@ if [ -z "$VERSION" ]; then
 fi
 
 echo "Building rgitui $VERSION release binary..."
+# This script produces the distributable AppImage, so the binary must land on
+# the release channel (`cn.wait.rgitui`), not the dev one.
+export RGITUI_RELEASE=1
 cargo build --release --package rgitui
 
 ARCH="$(uname -m)"

@@ -289,7 +289,7 @@ impl Render for AppRoot {
         } else if let Some(workspace) = &self.workspace {
             if self.needs_maximize {
                 self.needs_maximize = false;
-                window.set_window_title("rgitui");
+                window.set_window_title(rgitui_settings::channel::display_name());
                 window.zoom_window();
             }
             if self.bounds_subscription.is_none() {
@@ -495,7 +495,7 @@ fn main() {
         .with_assets(Assets);
 
     app.run(move |cx| {
-        log::info!("starting rgitui");
+        log::info!("starting {}", rgitui_settings::channel::display_name());
         load_embedded_fonts(cx);
 
         // Initialize subsystems
@@ -517,7 +517,11 @@ fn main() {
             .try_global::<rgitui_settings::SettingsState>()
             .map(|s| s.settings().language.clone())
             .unwrap_or_else(|| rgitui_i18n::SYSTEM_LANGUAGE.to_string());
-        rgitui_i18n::init(cx, &saved_language);
+        rgitui_i18n::init(
+            cx,
+            &saved_language,
+            Some(&rgitui_settings::config_dir().join("locales")),
+        );
 
         // Quit and the menu bar. After the keymap and translations, which the
         // menu reads its keystrokes and labels from.
@@ -611,7 +615,7 @@ fn main() {
         };
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("rgitui".into()),
+                title: Some(rgitui_settings::channel::display_name().into()),
                 // Where the workspace title bar doubles as the caption, the
                 // system one is hidden rather than stacked on top of it.
                 appears_transparent: rgitui_workspace::CLIENT_CAPTION,

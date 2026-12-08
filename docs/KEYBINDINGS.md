@@ -8,13 +8,13 @@ Every shortcut below is rebindable, and press `?` in rgitui to see the ones actu
 
 ## Customising
 
-Keybindings live in `keymap.json`, next to `settings.json` in rgitui's config directory:
+Keybindings live in `keymap.json`, next to `settings.json` in rgitui's config directory (release channel; a dev build uses `cn.wait.rgitui.dev` instead):
 
 | Platform | Path |
 | --- | --- |
-| Linux | `~/.config/rgitui/keymap.json` |
-| macOS | `~/Library/Application Support/rgitui/keymap.json` |
-| Windows | `%APPDATA%\rgitui\keymap.json` |
+| Linux | `~/.config/cn.wait.rgitui/keymap.json` |
+| macOS | `~/Library/Application Support/cn.wait.rgitui/keymap.json` |
+| Windows | `%APPDATA%\cn.wait.rgitui\keymap.json` |
 
 Run the **Open keymap.json** command from the palette, or use the button in the shortcut reference, to create the file with a commented example already in it and open it in your editor.
 

@@ -82,7 +82,6 @@ fn commit_settings_edits(cx: &mut App) {
 
 fn set_menus(cx: &mut App) {
     // macOS titles the application menu with the app's name whatever this says.
-    cx.set_menus([
-        Menu::new("rgitui").items([MenuItem::action(t!("app_menu.quit"), actions::Quit)])
-    ]);
+    cx.set_menus([Menu::new(rgitui_settings::channel::display_name())
+        .items([MenuItem::action(t!("app_menu.quit"), actions::Quit)])]);
 }

@@ -47,7 +47,6 @@ pub use catalog::{Locale, PluralCategory, PluralRule};
 pub use en::{ENGLISH_ID, ENGLISH_MESSAGES, ENGLISH_NAME};
 #[doc(hidden)]
 pub use keys::{args_match, is_known_key, is_known_plural, plural_args_match};
-pub use loader::user_locales_dir;
 pub use message::{IntoMessageArg, Message, MessageArg, MessageError};
 
 use catalog::{interpolate, plural_category_of};
@@ -138,16 +137,19 @@ fn store() -> &'static RwLock<Store> {
 /// Load all available locales and apply `selection`.
 ///
 /// `selection` is the persisted `language` setting: [`SYSTEM_LANGUAGE`] or a
-/// locale id. Call once during app init, after the asset source is installed.
-pub fn init(cx: &mut App, selection: &str) {
+/// locale id. `user_locales_dir` is the directory a user can drop custom
+/// locale files into — the channel-specific `<config_dir>/locales`, passed in
+/// because this crate must not depend on `rgitui_settings`. Call once during
+/// app init, after the asset source is installed.
+pub fn init(cx: &mut App, selection: &str, user_locales_dir: Option<&std::path::Path>) {
     let english = Arc::new(english_locale());
     let mut available = vec![english.clone()];
 
     for locale in load_embedded_locales(cx) {
         upsert_locale(&mut available, locale);
     }
-    if let Some(dir) = user_locales_dir() {
-        for (path, file) in read_user_locales(&dir) {
+    if let Some(dir) = user_locales_dir {
+        for (path, file) in read_user_locales(dir) {
             let locale = add_user_locale(&mut available, file);
             log::info!("loaded custom locale {} from {}", locale.id, path.display());
             let unknown = locale.unknown_keys(&english);

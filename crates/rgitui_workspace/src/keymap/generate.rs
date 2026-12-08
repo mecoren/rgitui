@@ -95,12 +95,12 @@ pub fn keybindings_markdown() -> String {
     out.push_str("## Customising\n\n");
     out.push_str(
         "Keybindings live in `keymap.json`, next to `settings.json` in rgitui's config \
-         directory:\n\n\
+         directory (release channel; a dev build uses `cn.wait.rgitui.dev` instead):\n\n\
          | Platform | Path |\n\
          | --- | --- |\n\
-         | Linux | `~/.config/rgitui/keymap.json` |\n\
-         | macOS | `~/Library/Application Support/rgitui/keymap.json` |\n\
-         | Windows | `%APPDATA%\\rgitui\\keymap.json` |\n\n\
+         | Linux | `~/.config/cn.wait.rgitui/keymap.json` |\n\
+         | macOS | `~/Library/Application Support/cn.wait.rgitui/keymap.json` |\n\
+         | Windows | `%APPDATA%\\cn.wait.rgitui\\keymap.json` |\n\n\
          Run the **Open keymap.json** command from the palette, or use the button in the \
          shortcut reference, to create the file with a commented example already in it and \
          open it in your editor.\n\n",

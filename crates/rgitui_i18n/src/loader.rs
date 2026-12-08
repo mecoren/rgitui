@@ -16,7 +16,7 @@
 //!
 //! Translations are loaded from two places, in order: the locale files shipped
 //! inside the binary (`assets/locales/`), then any the user has dropped in
-//! `<config_dir>/rgitui/locales/`. A user file with the same `id` as a shipped
+//! `<config_dir>/locales/`. A user file with the same `id` as a shipped
 //! one is layered over it, so a translator can fix a few strings against a
 //! release build without copying the whole file — the same arrangement custom
 //! themes use.
@@ -237,11 +237,6 @@ pub(crate) fn read_user_locales(dir: &Path) -> Vec<(PathBuf, LocaleFile)> {
         }
     }
     files
-}
-
-/// Directory the user can drop custom locale files into.
-pub fn user_locales_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("rgitui").join("locales"))
 }
 
 #[cfg(test)]

@@ -28,6 +28,9 @@ APP_DIR="target/release/${APP_NAME}.app"
 TARGET_TRIPLE="${RGITUI_MAC_TARGET:-}"
 
 echo "Building rgitui $VERSION release binary..."
+# These scripts produce the distributable bundle, so the binary must land on
+# the release channel (`cn.wait.rgitui`), not the dev one.
+export RGITUI_RELEASE=1
 if [ -n "$TARGET_TRIPLE" ]; then
     cargo build --release --package rgitui --target "$TARGET_TRIPLE"
     BIN_PATH="target/$TARGET_TRIPLE/release/rgitui"

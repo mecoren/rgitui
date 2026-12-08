@@ -21,6 +21,9 @@ if (-not $Version) {
 }
 
 Write-Host "Building rgitui $Version release binary..."
+# This script produces the distributable installer, so the binary must land on
+# the release channel (`cn.wait.rgitui`), not the dev one.
+$env:RGITUI_RELEASE = "1"
 cargo build --release --package rgitui
 if ($LASTEXITCODE -ne 0) { exit 1 }
 

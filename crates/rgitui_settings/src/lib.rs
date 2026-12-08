@@ -1,3 +1,5 @@
+pub mod channel;
+
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use gpui::{App, Global};
@@ -2229,13 +2231,18 @@ struct StateRoot {
 static STATE_ROOT: OnceLock<StateRoot> = OnceLock::new();
 
 fn state_root() -> &'static StateRoot {
-    STATE_ROOT.get_or_init(|| StateRoot {
-        config: dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("rgitui"),
-        cache: dirs::cache_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("rgitui"),
+    STATE_ROOT.get_or_init(|| {
+        // 渠道在编译期决定（见 `channel`）：本地构建一律落在
+        // `cn.wait.rgitui.dev`，永远不会读写安装版的数据目录。
+        let root = channel::app_dir_name();
+        StateRoot {
+            config: dirs::config_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(root),
+            cache: dirs::cache_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(root),
+        }
     })
 }
 
@@ -2589,7 +2596,11 @@ fn default_git_providers() -> Vec<GitProviderSettings> {
     vec![]
 }
 
-const KEYRING_SERVICE: &str = "rgitui";
+/// Keyring service name, per build channel so a dev build cannot read or
+/// overwrite the release build's stored tokens.
+fn keyring_service() -> &'static str {
+    channel::keyring_service()
+}
 /// The pre-v3 single AI key slot. Retained so the v2 -> v3 migration can read
 /// it and so a downgrade still finds a key; new writes never target it.
 const AI_SECRET_ACCOUNT: &str = "ai/default";
@@ -2784,7 +2795,7 @@ fn resolve_provider_token(provider: &GitProviderSettings, secrets: &SecretCache)
 }
 
 fn secret_entry(account: &str) -> Result<Entry> {
-    Ok(Entry::new(KEYRING_SERVICE, account)?)
+    Ok(Entry::new(keyring_service(), account)?)
 }
 
 fn write_secret(account: &str, value: Option<&str>) -> Result<bool> {
