@@ -108,3 +108,14 @@ cargo test --workspace
 - 冲突范围超出预期（例如超过 20 个文件）或涉及核心数据结构。
 - 需要新增依赖、升级 GPUI/Zed rev 或 Rust 工具链。
 - 需要改变 `wait` / `main` 的分工、默认分支，或把 `main` 当开发分支使用。
+
+## 8. 本地文件与隐私数据（禁止提交）
+
+测试截图、运行日志和本机数据一律不进版本库；这些内容可能暴露仓库名、文件路径、分支/提交信息、账号、令牌或本机环境。本节同样是本 fork 本地约定，合并上游时保留。
+
+- **禁止提交**：`test_output/`、`.screenshots/` 及任何本地截图；`*.log`；性能/调试转储（`*.dhat`、`perf.data*`、`flamegraph*.svg`）；覆盖率产物；`.env*`（`.env.example` 除外）、私钥/证书（`*.pem`、`*.key`、`*.p12`、`*.pfx`）、`.netrc`、`.git-credentials`。
+- 上述路径已在 `.gitignore` 中，不要用 `git add -f` 绕过；新增本地产物目录时同步补 `.gitignore`。
+- 提交前检查 `git status --short` 与暂存区；误暂存用 `git restore --staged <file>` 撤回，确认未进入历史再提交。
+- 截图只用于本地视觉核对（见 `README_TESTING.md`），需要分享时先脱敏（抹掉路径、仓库名、令牌、个人信息），不要直接贴原始截图或原始日志。
+- 测试夹具、场景文件和文档示例只用匿名数据；不要写入真实仓库路径、真实远程地址或任何凭证。
+- 例外：面向用户的文档资产（如 `assets/screenshots/main.png`）允许提交，但必须是脱敏后的成品图，且新增时在提交正文说明用途。
