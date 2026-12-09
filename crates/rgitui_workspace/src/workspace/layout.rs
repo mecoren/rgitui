@@ -6,8 +6,8 @@ use gpui::{
 use rgitui_i18n::{t, tp};
 use rgitui_theme::{ActiveTheme, Color, StyledExt, UI_LINE_HEIGHT};
 use rgitui_ui::{
-    Button, ButtonSize, ButtonStyle, Icon, IconButton, IconName, IconSize, Label, LabelSize,
-    Scrollbar, Tab, TabBar, Tooltip,
+    tab_mark, tab_mark_prepaint, tab_mark_prepaint_from_scroll, Button, ButtonSize, ButtonStyle,
+    Icon, IconButton, IconName, IconSize, Label, LabelSize, Scrollbar, Tab, TabBar, Tooltip,
 };
 
 use crate::keymap;
@@ -655,6 +655,7 @@ impl Render for Workspace {
                 }),
             );
         }
+        tab_bar = tab_bar.active(self.active_tab);
 
         // Status bar with operation message and state indicators
         let path_to_copy = repo_path_display.clone();
@@ -1326,7 +1327,19 @@ impl Render for Workspace {
                                 let ws2 = cx.entity().downgrade();
                                 let ws3 = cx.entity().downgrade();
 
+                                // The strip's four permanent tabs, then the
+                                // one the current extra view (search, reflog,
+                                // bisect, submodules) brings with it.
+                                let bottom_tab_index = match bottom_panel_mode {
+                                    BottomPanelMode::Diff => 0,
+                                    BottomPanelMode::FileHistory => 1,
+                                    BottomPanelMode::Blame => 2,
+                                    BottomPanelMode::Worktrees => 3,
+                                    _ => 4,
+                                };
+
                                 let tab_bar = div()
+                                    .relative()
                                     .h_flex()
                                     .w_full()
                                     .h(rgitui_theme::rems_from_px(26.))
@@ -1335,6 +1348,16 @@ impl Render for Workspace {
                                     .border_color(tab_border)
                                     .gap(px(2.))
                                     .px(px(6.))
+                                    .on_children_prepainted(tab_mark_prepaint(
+                                        "bottom-panel-tabs",
+                                        bottom_tab_index,
+                                    ))
+                                    .child(tab_mark(
+                                        "bottom-panel-tabs",
+                                        bottom_tab_index,
+                                        6.,
+                                        &colors,
+                                    ))
                                     .child(
                                         make_tab(
                                             "bottom-tab-diff",
@@ -3092,6 +3115,10 @@ impl Workspace {
         // them scrolls the strip sideways rather than dropping or clipping
         // the last ones.
         let scroll = self.layout.right_tab_scroll.clone();
+        let active_index = tabs
+            .iter()
+            .position(|(_, _, mode, _)| *mode == current)
+            .unwrap_or(0);
         div()
             .relative()
             .w_full()
@@ -3102,7 +3129,13 @@ impl Workspace {
             .border_color(colors.border_variant)
             .child(
                 div()
+                    .on_children_prepainted(tab_mark_prepaint_from_scroll(
+                        "right-panel-tabs",
+                        active_index,
+                        &scroll,
+                    ))
                     .id("right-tab-strip")
+                    .relative()
                     .flex()
                     .flex_row()
                     .h_full()
@@ -3111,6 +3144,7 @@ impl Workspace {
                     .gap(px(2.))
                     .overflow_x_scroll()
                     .track_scroll(&scroll)
+                    .child(tab_mark("right-panel-tabs", active_index, 6., &colors))
                     .children(tabs.into_iter().map(|(id, label, mode, command)| {
                         panel_tab(id, label.clone(), mode == current, true, &colors)
                             .flex_shrink_0()
@@ -3239,21 +3273,6 @@ fn panel_tab(
                     Color::Muted
                 })
                 .truncate(),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom(px(2.))
-                .left_0()
-                .right_0()
-                .flex()
-                .flex_row()
-                .justify_center()
-                .child(div().w(px(16.)).h(px(3.)).rounded(px(2.)).bg(if active {
-                    colors.text_accent
-                } else {
-                    colors.border_transparent
-                })),
         )
 }
 
