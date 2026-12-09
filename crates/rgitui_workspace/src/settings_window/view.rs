@@ -409,6 +409,10 @@ fn detect_available_editors() -> Vec<DetectedApp> {
 pub struct SettingsView {
     pub(super) active_section: SettingsSection,
 
+    /// The section the nav's selection mark slides from when the active one
+    /// changes. Equal to `active_section` unless a click just moved it.
+    pub(super) nav_mark_from: SettingsSection,
+
     /// The Appearance page's controls.
     pub(super) appearance: super::appearance::AppearanceState,
 
@@ -786,13 +790,16 @@ impl SettingsView {
         })
         .detach();
 
+        // Reopen on the page the user last had open.
+        let active_section = settings
+            .settings_window_page
+            .as_deref()
+            .and_then(SettingsSection::from_id)
+            .unwrap_or(SettingsSection::Theme);
+
         Self {
-            // Reopen on the page the user last had open.
-            active_section: settings
-                .settings_window_page
-                .as_deref()
-                .and_then(SettingsSection::from_id)
-                .unwrap_or(SettingsSection::Theme),
+            active_section,
+            nav_mark_from: active_section,
             appearance,
             ai_provider: settings.ai.provider,
             ai_model: settings.ai.model.clone(),
@@ -1394,7 +1401,7 @@ impl SettingsView {
     }
 
     // ── Sidebar navigation ──────────────────────────────────────────────
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.colors();
 
         // The element id is derived from the section, not the label: a
@@ -1459,11 +1466,59 @@ impl SettingsView {
                 ),
         );
 
+        // The selection mark is one layer behind the rows, as in Argus: it
+        // slides to the chosen section instead of each row painting its own
+        // highlight. Rows are one rem-sized 36 px step plus the 2 px gap.
+        let row = f32::from(rgitui_theme::rems_from_px(36.).to_pixels(window.rem_size()));
+        let pitch = row + 2.;
+        let index_of = |section: SettingsSection| {
+            sections
+                .iter()
+                .position(|(candidate, _, _)| *candidate == section)
+                .unwrap_or(0) as f32
+        };
+        let (from, to) = (index_of(self.nav_mark_from), index_of(self.active_section));
+        let mark = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(to * pitch))
+            .h(rgitui_theme::rems_from_px(36.))
+            .rounded_medium()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.layer_strong)
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(8.))
+                    .w(px(3.))
+                    .h(px(18.))
+                    .rounded(px(2.))
+                    .bg(colors.accent),
+            );
+        let mark: AnyElement = if from != to {
+            mark.with_animation(
+                ElementId::Name(SharedString::from(format!(
+                    "settings-nav-mark-{}",
+                    self.active_section.id()
+                ))),
+                motion::animation(MotionDuration::Slow, MotionEasing::Move),
+                move |mark, delta| mark.top(px(motion::lerp(from * pitch, to * pitch, delta))),
+            )
+            .into_any_element()
+        } else {
+            mark.into_any_element()
+        };
+
+        let mut nav_items = div().relative().v_flex().w_full().gap(px(2.)).child(mark);
+
         for (index, (section, icon, label_str)) in sections.into_iter().enumerate() {
             let id = section.id();
             let is_active = section == self.active_section;
 
-            sidebar = sidebar.child(
+            nav_items = nav_items.child(
                 div()
                     .id(ElementId::Name(SharedString::from(format!(
                         "settings-nav-{}",
@@ -1490,25 +1545,12 @@ impl SettingsView {
                         let focused = colors.border_focused;
                         move |style: gpui::StyleRefinement| style.border_color(focused)
                     })
-                    .when(is_active, |el| {
-                        el.bg(colors.layer_strong)
-                            .border_color(colors.border)
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top(px(8.))
-                                    .w(px(3.))
-                                    .h(px(18.))
-                                    .rounded(px(2.))
-                                    .bg(colors.accent),
-                            )
-                    })
                     .when(!is_active, |el| {
                         el.hover(|s| s.bg(colors.ghost_element_hover))
                             .active(|s| s.bg(colors.ghost_element_active))
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.nav_mark_from = this.active_section;
                         this.active_section = section;
                         if section == SettingsSection::Ai {
                             this.ai_page_opened(cx);
@@ -1546,6 +1588,8 @@ impl SettingsView {
                     ),
             );
         }
+
+        sidebar = sidebar.child(nav_items);
 
         sidebar
     }
@@ -2355,7 +2399,7 @@ impl SettingsView {
         };
         content_container = content_container.child(content);
 
-        let sidebar = self.render_sidebar(cx);
+        let sidebar = self.render_sidebar(window, cx);
         // The title names the page. Every section previously rendered the
         // literal string "Preferences", so the most prominent text on screen
         // carried no information at all.
