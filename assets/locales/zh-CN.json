@@ -680,6 +680,8 @@
     "settings.show_subject.title": "显示主题列",
     "settings.terminal": "终端",
     "settings.theme_page.description": "应用的主题、布局与视觉默认设置。",
+    "settings.toggle.off": "关",
+    "settings.toggle.on": "开",
     "settings.ui_density.comfortable": "舒适",
     "settings.ui_density.compact": "紧凑",
     "settings.ui_density.default": "默认",

@@ -76,6 +76,7 @@ pub struct OverlayHeader {
     description: Option<SharedString>,
     end: Option<AnyElement>,
     divider: bool,
+    flush_bottom: bool,
 }
 
 impl OverlayHeader {
@@ -86,6 +87,7 @@ impl OverlayHeader {
             description: None,
             end: None,
             divider: false,
+            flush_bottom: false,
         }
     }
 
@@ -111,6 +113,13 @@ impl OverlayHeader {
         self.divider = true;
         self
     }
+
+    /// Drop the header's bottom padding, for a form dialog whose body adds
+    /// its own gap: Argus keeps the title and its fields in one inset block.
+    pub fn flush_bottom(mut self) -> Self {
+        self.flush_bottom = true;
+        self
+    }
 }
 
 impl RenderOnce for OverlayHeader {
@@ -124,7 +133,7 @@ impl RenderOnce for OverlayHeader {
             .gap_2()
             .px(px(24.))
             .pt(px(22.))
-            .pb(px(16.))
+            .pb(if self.flush_bottom { px(0.) } else { px(16.) })
             .when(self.divider, |row| row.border_b_1().border_color(border))
             .when_some(self.icon, |row, icon| {
                 // Nudge the icon onto the title's first line.
@@ -139,7 +148,7 @@ impl RenderOnce for OverlayHeader {
                     .v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_0p5()
+                    .gap(px(6.))
                     .child(Label::new(self.title).heading())
                     .when_some(self.description, |col, description| {
                         col.child(Label::new(description).body().color(Color::Muted))

@@ -3211,12 +3211,14 @@ impl Render for GraphView {
                         let view_clone = view.clone();
                         let view_ctx_menu = view.clone();
 
-                        // The bar marks the keyboard cursor; HEAD is marked by
-                        // its chip and its row tint, so the two never show as
-                        // two identical bars. With the lanes hidden, a faint
-                        // bar is all that is left of the commit's lane colour.
+                        // Argus marks every selected row with a 3 px accent bar;
+                        // the bar brightens to the cursor colour while the graph
+                        // holds focus. With the lanes hidden, a faint bar is all
+                        // that is left of the commit's lane colour.
                         let left_tab_color = if selected_index == Some(i) {
                             cursor_tab_color
+                        } else if selected {
+                            colors.accent
                         } else if !show_graph_lanes {
                             gpui::Hsla {
                                 a: 0.4,

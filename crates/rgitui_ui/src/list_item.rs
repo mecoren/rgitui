@@ -213,7 +213,7 @@ impl RenderOnce for ListItem {
             row = row.child(
                 div()
                     .absolute()
-                    .left(px(2.))
+                    .left_0()
                     .top(px(8.))
                     .bottom(px(8.))
                     .w(px(3.))

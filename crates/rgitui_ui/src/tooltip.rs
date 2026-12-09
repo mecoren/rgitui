@@ -1,8 +1,15 @@
 use gpui::prelude::*;
-use gpui::{div, px, rems, AnyView, App, Context, SharedString, Window};
-use rgitui_theme::{Color, MotionDuration, StyledExt, UiFont};
+use gpui::{div, px, relative, rems, AnyView, App, Context, SharedString, Window};
+use rgitui_theme::{ActiveTheme, Color, MotionDuration, StyledExt, UiFont};
 
 use crate::{KeyBinding, Label, LabelSize, MotionExt};
+
+const TOOLTIP_FONT_FAMILY: &str = "Segoe UI";
+
+fn tooltip_font(mut font: gpui::Font) -> gpui::Font {
+    font.family = SharedString::from(TOOLTIP_FONT_FAMILY);
+    font
+}
 
 /// Factory for creating tooltip closures suitable for GPUI's `.tooltip()` API.
 pub struct Tooltip;
@@ -70,6 +77,7 @@ pub struct TooltipView {
 
 impl Render for TooltipView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.colors();
         let title = div()
             .flex()
             .flex_row()
@@ -90,7 +98,7 @@ impl Render for TooltipView {
         // on the control, and a short fade says the card belongs to it.
         div()
             .when_some(cx.try_global::<UiFont>(), |root, font| {
-                root.font(font.0.clone())
+                root.font(tooltip_font(font.0.clone()))
             })
             .pl_2()
             .pt_2p5()
@@ -101,7 +109,10 @@ impl Render for TooltipView {
                     .px(px(8.))
                     .py(px(2.))
                     .gap_0p5()
+                    // Argus sets the system tooltip line height to 4/3.
+                    .line_height(relative(4.0 / 3.0))
                     .elevation_2(cx)
+                    .border_color(colors.border)
                     .rounded_medium()
                     .child(title)
                     .when_some(self.meta.clone(), |card, meta| {
@@ -109,5 +120,25 @@ impl Render for TooltipView {
                     })
                     .fade_in("tooltip-entrance", MotionDuration::Fast),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltip_uses_the_system_sego_ui_family() {
+        let mut source = gpui::font("Segoe UI Variable Text");
+        source.features = gpui::FontFeatures(Default::default());
+        source.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
+            "Microsoft YaHei UI".into()
+        ]));
+
+        let tooltip = tooltip_font(source.clone());
+
+        assert_eq!(tooltip.family.as_ref(), "Segoe UI");
+        assert_eq!(tooltip.features, source.features);
+        assert_eq!(tooltip.fallbacks, source.fallbacks);
     }
 }

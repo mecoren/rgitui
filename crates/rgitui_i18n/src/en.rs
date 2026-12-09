@@ -1597,6 +1597,8 @@ english_messages! {
     "settings.show_subject.title" => "Show Subject Column",
     "settings.terminal" => "Terminal",
     "settings.theme_page.description" => "Theme, layout, and visual defaults for the application.",
+    "settings.toggle.off" => "Off",
+    "settings.toggle.on" => "On",
     "settings.ui_density.comfortable" => "Comfortable",
     "settings.ui_density.compact" => "Compact",
     "settings.ui_density.default" => "Default",

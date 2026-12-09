@@ -26,7 +26,7 @@ impl KeyBinding {
     pub fn new(keys: impl Into<SharedString>) -> Self {
         Self {
             keys: keys.into(),
-            size: LabelSize::XSmall,
+            size: LabelSize::Small,
             color: Color::Muted,
             chip: false,
         }

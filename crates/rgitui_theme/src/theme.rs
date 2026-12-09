@@ -451,28 +451,29 @@ impl ElevationIndex {
     /// Shadows for this level. Menus, popovers and tooltips cast none (Argus
     /// deliberately keeps hover surfaces shadow-free so a composited window
     /// does not halo); only dialogs do.
-    pub fn shadow(&self, appearance: Appearance) -> Vec<BoxShadow> {
+    pub fn shadow(&self, _appearance: Appearance) -> Vec<BoxShadow> {
         let black = |a: f32| Hsla {
             h: 0.0,
             s: 0.0,
             l: 0.0,
             a,
         };
-        let shadow = |y: f32, blur: f32, alpha: f32| BoxShadow {
+        let shadow = |y: f32, blur: f32, spread: f32, alpha: f32| BoxShadow {
             color: black(alpha),
             offset: point(px(0.), px(y)),
             blur_radius: px(blur),
-            spread_radius: px(0.),
+            spread_radius: px(spread),
             inset: false,
         };
         match self {
             ElevationIndex::Background
             | ElevationIndex::Surface
             | ElevationIndex::ElevatedSurface => vec![],
-            ElevationIndex::ModalSurface => match appearance {
-                Appearance::Light => vec![shadow(8., 28., 0.14), shadow(2., 6., 0.06)],
-                Appearance::Dark => vec![shadow(12., 32., 0.42), shadow(2., 8., 0.25)],
-            },
+            // The component library's dialog shadow; Argus's custom flyout
+            // shadow is overridden by it when the dialog renders.
+            ElevationIndex::ModalSurface => {
+                vec![shadow(20., 25., -5., 0.1), shadow(8., 10., -6., 0.1)]
+            }
         }
     }
 }

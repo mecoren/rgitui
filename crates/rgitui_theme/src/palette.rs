@@ -376,6 +376,7 @@ pub fn derive(palette: &ThemePalette, appearance: Appearance) -> (ThemeColors, S
         background: p.background,
         window_background: p.background,
         surface_background: p.surface,
+        layer_strong: overlay(selected),
         elevated_surface_background: p.elevated,
         editor_background: p.panel,
         input_background: p.panel,
@@ -399,8 +400,10 @@ pub fn derive(palette: &ThemePalette, appearance: Appearance) -> (ThemeColors, S
         ghost_element_active: overlay(active),
         ghost_element_selected: overlay(selected),
         selection_background: overlay(selected),
+        text_selection_background: with_alpha(accent.foreground, 0.3),
 
         text,
+        caret: text,
         text_muted,
         text_placeholder,
         text_disabled,

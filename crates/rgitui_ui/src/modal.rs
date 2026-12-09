@@ -165,7 +165,7 @@ impl RenderOnce for Modal {
             if let Some(close) = close {
                 header = header.end(close);
             }
-            card = card.child(header);
+            card = card.child(header.flush_bottom());
         }
 
         let mut body = div()
@@ -173,7 +173,7 @@ impl RenderOnce for Modal {
             .v_flex()
             .min_h_0()
             .px(px(24.))
-            .pt(px(22.))
+            .pt(px(10.))
             .pb(px(20.))
             .gap_3();
         for child in self.body {
@@ -189,6 +189,7 @@ impl RenderOnce for Modal {
                     .gap_2()
                     .px(px(24.))
                     .py(px(16.))
+                    .bg(colors.surface_background)
                     .border_t_1()
                     .border_color(colors.border)
                     .child(

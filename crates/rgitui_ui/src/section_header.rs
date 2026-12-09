@@ -2,12 +2,12 @@ use gpui::prelude::*;
 use gpui::{div, px, AnyElement, App, SharedString, Window};
 use rgitui_theme::Color;
 
-use crate::{Icon, IconName, IconSize, Label, LabelSize};
+use crate::{Icon, IconName, IconSize, Label, LabelRole};
 
 /// A title for a group of rows in a panel, menu or dialog.
 ///
-/// Quiet by design, after Zed's `ListSubHeader`: a muted 12px label at the
-/// regular weight, an optional muted icon and count, and an end slot for the
+/// Quiet by design, after Zed's `ListSubHeader`: a 14px medium label in the
+/// regular ink, an optional muted icon and count, and an end slot for the
 /// section's own actions. The rows below carry the content; the header only
 /// names the group. For a header that collapses its section, use
 /// [`crate::Disclosure`].
@@ -63,16 +63,15 @@ impl RenderOnce for SectionHeader {
             .child(
                 div().flex_1().min_w_0().child(
                     Label::new(self.label)
-                        .size(LabelSize::Default)
-                        .weight(gpui::FontWeight::MEDIUM)
-                        .color(Color::Muted)
+                        .role(LabelRole::Title)
+                        .color(Color::Default)
                         .truncate(),
                 ),
             )
             .when_some(self.count, |row, count| {
                 row.child(
                     Label::new(count)
-                        .size(LabelSize::Small)
+                        .size(crate::LabelSize::Small)
                         .color(Color::Muted)
                         .single_line(),
                 )

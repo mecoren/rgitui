@@ -85,6 +85,7 @@ fn remainder(under: Hsla, over: Hsla) -> Hsla {
 struct Spec {
     window_bg: Hsla,
     layer: Hsla,
+    layer_strong: Hsla,
     hover: Hsla,
     press: Hsla,
     stroke: Hsla,
@@ -99,6 +100,10 @@ struct Spec {
     ink: Hsla,
     ink_muted: Hsla,
     ink_faint: Hsla,
+    /// The insertion caret: the component library's #fafafa / #0a0a0a.
+    caret: Hsla,
+    /// The text-selection fill: #1d4ed8 at 30% dark, #55a0fc at 30% light.
+    text_selection: Hsla,
     danger: Hsla,
     scroll_thumb: Hsla,
     scroll_thumb_hover: Hsla,
@@ -120,6 +125,7 @@ fn spec(dark: bool) -> Spec {
         Spec {
             window_bg: rgb(0x202020),
             layer: rgba(0xffffff, 0.035),
+            layer_strong: rgba(0xffffff, 0.06),
             hover: rgba(0xffffff, 0.045),
             press: rgba(0xffffff, 0.03),
             stroke: rgba(0xffffff, 0.07),
@@ -134,6 +140,8 @@ fn spec(dark: bool) -> Spec {
             ink: rgb(0xf1f2f6),
             ink_muted: rgb(0xa9adbb),
             ink_faint: rgb(0x6f7384),
+            caret: rgb(0xfafafa),
+            text_selection: rgba(0x1d4ed8, 0.3),
             danger: rgb(0xff6a5c),
             scroll_thumb: rgba(0xffffff, 0.2),
             scroll_thumb_hover: rgba(0xffffff, 0.34),
@@ -153,6 +161,7 @@ fn spec(dark: bool) -> Spec {
         Spec {
             window_bg: rgb(0xf3f3f3),
             layer: rgba(0xffffff, 0.5),
+            layer_strong: rgba(0xffffff, 0.78),
             hover: rgba(0x000000, 0.04),
             press: rgba(0x000000, 0.07),
             stroke: rgba(0x000000, 0.075),
@@ -167,6 +176,8 @@ fn spec(dark: bool) -> Spec {
             ink: rgb(0x1b1c22),
             ink_muted: rgb(0x5b5f6d),
             ink_faint: rgb(0x8e92a0),
+            caret: rgb(0x0a0a0a),
+            text_selection: rgba(0x55a0fc, 0.3),
             danger: rgb(0xc42b1c),
             scroll_thumb: rgba(0x000000, 0.22),
             scroll_thumb_hover: rgba(0x000000, 0.38),
@@ -202,6 +213,7 @@ fn theme(name: &str, appearance: Appearance) -> Theme {
         background: s.window_bg,
         window_background: transparent(),
         surface_background: s.layer,
+        layer_strong: s.layer_strong,
         elevated_surface_background: flyout,
         editor_background: chart_surface,
         input_background: s.control,
@@ -225,8 +237,10 @@ fn theme(name: &str, appearance: Appearance) -> Theme {
         ghost_element_active: s.press,
         ghost_element_selected: selection,
         selection_background: selection,
+        text_selection_background: s.text_selection,
 
         text: s.ink,
+        caret: s.caret,
         text_muted: s.ink_muted,
         text_placeholder: s.ink_faint,
         text_disabled: s.ink_faint,
@@ -377,5 +391,30 @@ mod tests {
         assert_eq!(hsla_to_hex(colors.vc_renamed), "#8eb2ff");
         assert_eq!(colors.lanes.len(), 8);
         assert_eq!(hsla_to_hex(colors.lane(0)), "#46cff4");
+    }
+
+    #[test]
+    fn field_caret_and_selection_follow_the_component_library() {
+        let dark = dark().colors;
+        assert_eq!(hsla_to_hex(dark.caret), "#fafafa");
+        assert_eq!(&hsla_to_hex(dark.text_selection_background)[..7], "#1d4ed8");
+        assert!((dark.text_selection_background.a - 0.3).abs() < 1e-6);
+
+        let light = light().colors;
+        assert_eq!(hsla_to_hex(light.caret), "#0a0a0a");
+        assert_eq!(
+            &hsla_to_hex(light.text_selection_background)[..7],
+            "#55a0fc"
+        );
+        assert!((light.text_selection_background.a - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn raised_marks_use_argus_layer_strong() {
+        let dark = dark().colors;
+        assert!((dark.layer_strong.a - 0.06).abs() < 1e-6);
+        assert_eq!(dark.layer_strong.blend(dark.background).a, 1.0);
+        let light = light().colors;
+        assert!((light.layer_strong.a - 0.78).abs() < 1e-6);
     }
 }

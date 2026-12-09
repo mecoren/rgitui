@@ -162,7 +162,7 @@ impl RenderOnce for ContextMenu {
             } else if item.destructive {
                 (crate::Color::Error, crate::Color::Error)
             } else {
-                (crate::Color::Default, crate::Color::Muted)
+                (crate::Color::Default, crate::Color::Default)
             };
 
             if let Some(icon) = item.icon {
@@ -172,18 +172,20 @@ impl RenderOnce for ContextMenu {
             row = row.child(
                 div().flex_1().min_w_0().child(
                     Label::new(item.label)
-                        .size(LabelSize::Small)
+                        .size(LabelSize::Default)
                         .color(text_color)
                         .truncate(),
                 ),
             );
 
             if let Some(shortcut) = item.shortcut {
-                row = row.child(KeyBinding::new(shortcut).color(if disabled {
-                    crate::Color::Disabled
-                } else {
-                    crate::Color::Muted
-                }));
+                row = row.child(KeyBinding::new(shortcut).size(LabelSize::Small).color(
+                    if disabled {
+                        crate::Color::Disabled
+                    } else {
+                        crate::Color::Placeholder
+                    },
+                ));
             }
 
             menu = menu.child(row);

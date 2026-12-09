@@ -15,8 +15,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    div, point, px, AnyElement, ClickEvent, Context, ElementId, Entity, EventEmitter, FontWeight,
-    ScrollHandle, SharedString, Task, Window,
+    div, point, px, AnimationExt, AnyElement, Bounds, ClickEvent, Context, ElementId, Entity,
+    EventEmitter, FontWeight, Pixels, ScrollHandle, SharedString, Task, Window,
 };
 use rgitui_ai::catalog::{CatalogSource, ModelInfo};
 use rgitui_i18n::{key, t, tp};
@@ -24,12 +24,13 @@ use rgitui_settings::{
     config_dir, AiProvider, AutoFetchInterval, Compactness, GraphNodeStyle, GraphStyle,
     PullLocalChanges, SettingsState,
 };
-use rgitui_theme::{ActiveTheme, Color, StyledExt};
+use rgitui_theme::{motion, ActiveTheme, Color, MotionDuration, MotionEasing, StyledExt};
 use rgitui_ui::{
     scrollable, Button, ButtonSize, ButtonStyle, CheckState, Checkbox, ConnectionState, Icon,
     IconName, IconSize, Label, LabelSize, Picker, Scrollbar, TextInput, TextInputEvent,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::events::SettingsViewEvent;
 use super::{SettingsWindowAction, SettingsWindowActionGlobal};
@@ -130,6 +131,53 @@ pub(super) fn adjacent_option<T: Copy + PartialEq>(
         return None;
     }
     options.get(next as usize).copied()
+}
+
+const PILL_TRACK_PADDING: f32 = 2.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PillGeometry {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+}
+
+#[derive(Clone)]
+struct PillGroupLayout {
+    selected: usize,
+    geometry: Vec<PillGeometry>,
+}
+
+thread_local! {
+    static PILL_LAYOUTS: RefCell<HashMap<String, PillGroupLayout>> =
+        RefCell::new(HashMap::new());
+}
+
+fn pill_geometry(bounds: &[Bounds<Pixels>]) -> Vec<PillGeometry> {
+    let Some(first) = bounds.first() else {
+        return Vec::new();
+    };
+    bounds
+        .iter()
+        .map(|bounds| PillGeometry {
+            left: f32::from(bounds.left() - first.left()) + PILL_TRACK_PADDING,
+            top: f32::from(bounds.top() - first.top()) + PILL_TRACK_PADDING,
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+        })
+        .collect()
+}
+
+fn pill_slide(
+    previous: usize,
+    selected: usize,
+    geometry: &[PillGeometry],
+) -> Option<(PillGeometry, PillGeometry)> {
+    if previous == selected {
+        return None;
+    }
+    Some((*geometry.get(previous)?, *geometry.get(selected)?))
 }
 
 /// The name of the OS credential store, for the reassurance line under the key
@@ -1158,7 +1206,7 @@ impl SettingsView {
         div()
             .v_flex()
             .gap(px(2.))
-            .child(Label::new(title).title())
+            .child(Label::new(title).body())
             .child(Label::new(description).caption().color(Color::Muted))
     }
 
@@ -1180,6 +1228,56 @@ impl SettingsView {
     ) -> impl IntoElement {
         let on_select = std::rc::Rc::new(on_select);
         let colors = cx.colors().clone();
+        let selected_index = options
+            .iter()
+            .position(|(value, _)| *value == selected)
+            .unwrap_or(0);
+        let layout_key = format!("pill-group-{group_id}");
+        let (indicator_target, indicator_slide) = PILL_LAYOUTS.with(|layouts| {
+            let mut layouts = layouts.borrow_mut();
+            let layout = layouts
+                .entry(layout_key.clone())
+                .or_insert_with(|| PillGroupLayout {
+                    selected: selected_index,
+                    geometry: Vec::new(),
+                });
+            let slide = pill_slide(layout.selected, selected_index, &layout.geometry);
+            let target = layout.geometry.get(selected_index).copied();
+            layout.selected = selected_index;
+            (target, slide)
+        });
+        let indicator_ready = indicator_target.is_some();
+        let indicator: AnyElement = if let Some(target) = indicator_target {
+            let indicator = div()
+                .absolute()
+                .left(px(target.left))
+                .top(px(target.top))
+                .w(px(target.width))
+                .h(px(target.height))
+                .rounded_small()
+                .bg(colors.element_selected)
+                .border_1()
+                .border_color(colors.border);
+            if let Some((from, to)) = indicator_slide {
+                indicator
+                    .with_animation(
+                        ElementId::Name(format!("{layout_key}-slide-{selected_index}").into()),
+                        motion::animation(MotionDuration::Slow, MotionEasing::Move),
+                        move |indicator, delta| {
+                            indicator
+                                .left(px(motion::lerp(from.left, to.left, delta)))
+                                .top(px(motion::lerp(from.top, to.top, delta)))
+                                .w(px(motion::lerp(from.width, to.width, delta)))
+                                .h(px(motion::lerp(from.height, to.height, delta)))
+                        },
+                    )
+                    .into_any_element()
+            } else {
+                indicator.into_any_element()
+            }
+        } else {
+            div().absolute().w_0().h_0().into_any_element()
+        };
 
         // `flex_wrap()`, and `div().flex().flex_row()` rather than `h_flex()`.
         //
@@ -1191,26 +1289,49 @@ impl SettingsView {
         // forced centring breaks the moment any pill grows a second line.
         let keyboard_options: Vec<T> = options.iter().map(|(value, _)| *value).collect();
         let keyboard_select = on_select.clone();
+        let prepaint_layout_key = layout_key.clone();
 
         let mut row = div()
+            .on_children_prepainted(move |bounds, window, cx| {
+                if bounds.len() <= 1 {
+                    return;
+                }
+                let geometry = pill_geometry(&bounds[1..]);
+                let changed = PILL_LAYOUTS.with(|layouts| {
+                    let mut layouts = layouts.borrow_mut();
+                    let Some(layout) = layouts.get_mut(&prepaint_layout_key) else {
+                        return false;
+                    };
+                    if layout.geometry == geometry {
+                        return false;
+                    }
+                    layout.geometry = geometry;
+                    true
+                });
+                if changed {
+                    let view = window.current_view();
+                    window.defer(cx, move |_, cx| cx.notify(view));
+                }
+            })
             .id(ElementId::Name(SharedString::from(format!(
                 "pill-group-{group_id}"
             ))))
+            .relative()
             .flex()
             .flex_row()
             .flex_wrap()
             .items_start()
-            .gap(px(4.))
-            .p(px(3.))
+            .gap(px(2.))
+            .p(px(PILL_TRACK_PADDING))
             .rounded_medium()
-            .bg(colors.element_background)
+            .bg(colors.surface_background)
             .tab_index(0)
             .focus_visible({
                 let focused = colors.border_focused;
                 move |style: gpui::StyleRefinement| style.border_color(focused)
             })
             .border_1()
-            .border_color(gpui::transparent_black())
+            .border_color(colors.border)
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
                 let delta: isize = match event.keystroke.key.as_str() {
                     "left" | "up" => -1,
@@ -1224,8 +1345,11 @@ impl SettingsView {
                 keyboard_select(this, next, cx);
             }));
 
+        row = row.child(indicator);
+
         for (idx, (value, label)) in options.iter().cloned().enumerate() {
             let is_selected = value == selected;
+            let inline_selected = is_selected && !indicator_ready;
             let on_select = on_select.clone();
 
             row = row.child(
@@ -1235,16 +1359,17 @@ impl SettingsView {
                         idx as u64,
                     ))
                     .h_flex()
-                    .h(rgitui_theme::rems_from_px(28.))
-                    .px(px(12.))
+                    .h(rgitui_theme::rems_from_px(26.))
+                    .px(px(10.))
                     .items_center()
                     .justify_center()
                     .rounded_small()
+                    // Always laid out, so choosing an option does not shift it.
+                    .border_1()
+                    .border_color(gpui::transparent_black())
                     .cursor_pointer()
-                    .when(is_selected, |el| {
-                        el.bg(colors.elevated_surface_background)
-                            .border_1()
-                            .border_color(colors.border)
+                    .when(inline_selected, |el| {
+                        el.bg(colors.element_selected).border_color(colors.border)
                     })
                     .when(!is_selected, |el| {
                         el.hover(|s| s.bg(colors.ghost_element_hover))
@@ -1254,17 +1379,13 @@ impl SettingsView {
                     }))
                     .child(
                         Label::new(label)
-                            .size(LabelSize::XSmall)
+                            .body()
                             .color(if is_selected {
                                 Color::Default
                             } else {
                                 Color::Muted
                             })
-                            .weight(if is_selected {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            }),
+                            .weight(FontWeight::NORMAL),
                     ),
             );
         }
@@ -1312,9 +1433,6 @@ impl SettingsView {
             .v_flex()
             .w(px(SETTINGS_SIDEBAR_WIDTH))
             .h_full()
-            .bg(colors.surface_background)
-            .border_r_1()
-            .border_color(colors.border_variant)
             .pt(px(12.))
             .pb(px(12.))
             .gap(px(2.))
@@ -1355,10 +1473,15 @@ impl SettingsView {
                     .relative()
                     .w_full()
                     .h(rgitui_theme::rems_from_px(36.))
-                    .px(px(10.))
-                    .gap(px(8.))
+                    .pl(px(14.))
+                    .pr(px(12.))
+                    .gap(px(10.))
                     .items_center()
                     .rounded_medium()
+                    // The border is always laid out so selecting a row never
+                    // shifts its icon and label by a pixel.
+                    .border_1()
+                    .border_color(gpui::transparent_black())
                     .cursor_pointer()
                     // The nav comes before the page body in the tab order, so
                     // Tab from the top reaches the sections first.
@@ -1368,16 +1491,18 @@ impl SettingsView {
                         move |style: gpui::StyleRefinement| style.border_color(focused)
                     })
                     .when(is_active, |el| {
-                        el.bg(colors.element_selected).child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(px(9.))
-                                .w(px(3.))
-                                .h(px(18.))
-                                .rounded(px(2.))
-                                .bg(colors.accent),
-                        )
+                        el.bg(colors.layer_strong)
+                            .border_color(colors.border)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(8.))
+                                    .w(px(3.))
+                                    .h(px(18.))
+                                    .rounded(px(2.))
+                                    .bg(colors.accent),
+                            )
                     })
                     .when(!is_active, |el| {
                         el.hover(|s| s.bg(colors.ghost_element_hover))
@@ -1405,18 +1530,14 @@ impl SettingsView {
                         cx.notify();
                     }))
                     .child(Icon::new(icon).size(IconSize::Small).color(if is_active {
-                        Color::Accent
+                        Color::Default
                     } else {
                         Color::Muted
                     }))
                     .child(
                         Label::new(label_str)
                             .size(LabelSize::Default)
-                            .weight(if is_active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
+                            .weight(FontWeight::NORMAL)
                             .color(if is_active {
                                 Color::Default
                             } else {
@@ -2235,7 +2356,6 @@ impl SettingsView {
         content_container = content_container.child(content);
 
         let sidebar = self.render_sidebar(cx);
-        let colors = cx.colors();
         // The title names the page. Every section previously rendered the
         // literal string "Preferences", so the most prominent text on screen
         // carried no information at all.
@@ -2315,9 +2435,6 @@ impl SettingsView {
             .gap(px(12.))
             .px(px(SETTINGS_CONTENT_PADDING))
             .py(px(20.))
-            .bg(colors.surface_background)
-            .border_b_1()
-            .border_color(colors.border_variant)
             .child(title_row);
 
         // The sticky status strip lives here, in the header block outside the
@@ -2367,6 +2484,7 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{point, size};
 
     #[test]
     fn quick_reference_descriptions_match_the_command_doc_comments() {
@@ -2504,6 +2622,68 @@ mod tests {
         let options = ["a", "b"];
         assert_eq!(adjacent_option(&options, "z", 1), None);
         assert_eq!(adjacent_option::<&str>(&[], "a", 1), None);
+    }
+
+    fn option_bounds(left: f32, top: f32, width: f32, height: f32) -> gpui::Bounds<gpui::Pixels> {
+        gpui::Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn pill_geometry_is_relative_to_the_first_option() {
+        let bounds = [
+            option_bounds(10., 20., 50., 26.),
+            option_bounds(70., 20., 80., 26.),
+            option_bounds(10., 48., 60., 26.),
+        ];
+
+        assert_eq!(
+            pill_geometry(&bounds),
+            [
+                PillGeometry {
+                    left: 2.,
+                    top: 2.,
+                    width: 50.,
+                    height: 26.,
+                },
+                PillGeometry {
+                    left: 62.,
+                    top: 2.,
+                    width: 80.,
+                    height: 26.,
+                },
+                PillGeometry {
+                    left: 2.,
+                    top: 30.,
+                    width: 60.,
+                    height: 26.,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn pill_slide_starts_at_the_previous_option_and_ends_at_the_current_one() {
+        let geometry = [
+            PillGeometry {
+                left: 2.,
+                top: 2.,
+                width: 50.,
+                height: 26.,
+            },
+            PillGeometry {
+                left: 62.,
+                top: 2.,
+                width: 80.,
+                height: 26.,
+            },
+        ];
+
+        assert_eq!(
+            pill_slide(0, 1, &geometry),
+            Some((geometry[0], geometry[1]))
+        );
+        assert_eq!(pill_slide(1, 1, &geometry), None);
+        assert_eq!(pill_slide(3, 1, &geometry), None);
     }
 
     #[test]

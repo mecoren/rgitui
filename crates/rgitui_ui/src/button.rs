@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{
-    div, point, px, AnyElement, AnyView, App, BoxShadow, ClickEvent, CursorStyle, ElementId,
-    FontWeight, Hsla, MouseButton, SharedString, StyleRefinement, Window,
+    div, point, px, relative, AnyElement, AnyView, App, BoxShadow, ClickEvent, CursorStyle,
+    ElementId, Hsla, MouseButton, SharedString, StyleRefinement, Window,
 };
 use rgitui_theme::{ActiveTheme, Color, Radius, StyledExt};
 
@@ -71,11 +71,7 @@ impl ButtonSize {
     }
 
     fn label_size(&self) -> LabelSize {
-        match self {
-            ButtonSize::Large | ButtonSize::Default => LabelSize::Default,
-            ButtonSize::Compact => LabelSize::Small,
-            ButtonSize::None => LabelSize::XSmall,
-        }
+        LabelSize::Default
     }
 }
 
@@ -264,9 +260,11 @@ impl RenderOnce for ButtonLike {
         let resolved = self.style.colors(cx);
 
         let height = self.size.height();
+        // Argus's button face: 32 px tall with 12 px side padding, 24 px with
+        // 8 px, a 6 px gap to its icon, and a 4 px radius.
         let (padding, gap) = match self.size {
-            ButtonSize::Large | ButtonSize::Default => (px(12.), px(8.)),
-            ButtonSize::Compact => (px(8.), px(4.)),
+            ButtonSize::Large | ButtonSize::Default => (px(12.), px(6.)),
+            ButtonSize::Compact => (px(8.), px(6.)),
             ButtonSize::None => (px(4.), px(4.)),
         };
 
@@ -278,6 +276,7 @@ impl RenderOnce for ButtonLike {
             .relative()
             .h_flex()
             .h(height)
+            .line_height(relative(1.0))
             .rounded(Radius::SMALL)
             .border_1()
             .border_color(resolved.border.unwrap_or(gpui::transparent_black()));
@@ -523,12 +522,9 @@ impl RenderOnce for Button {
                 .size(self.size.icon_size())
                 .color(label_color)
         });
-        let mut label_el = Label::new(self.label)
+        let label_el = Label::new(self.label)
             .size(self.size.label_size())
             .color(label_color);
-        if self.style == ButtonStyle::Primary {
-            label_el = label_el.weight(FontWeight::MEDIUM);
-        }
 
         let mut base = ButtonLike::new(self.id)
             .style(self.style)

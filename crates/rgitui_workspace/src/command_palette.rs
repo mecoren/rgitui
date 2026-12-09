@@ -1175,7 +1175,7 @@ impl CommandPalette {
 }
 
 /// Height of one palette row.
-const ROW_HEIGHT: f32 = 32.;
+const ROW_HEIGHT: f32 = 30.;
 /// Rows visible before the list scrolls.
 const VISIBLE_ROWS: usize = 10;
 
@@ -1190,6 +1190,7 @@ impl Render for CommandPalette {
         let filtered_count = self.filtered.len();
 
         let mut modal = overlay_card("command-palette-modal", cx)
+            .shadow(Vec::new())
             .track_focus(&self.focus_handle)
             .map(|el| {
                 keymap::bind_actions(
@@ -1225,7 +1226,9 @@ impl Render for CommandPalette {
 
         if filtered_count > 0 {
             let selected_index = self.selected_index;
-            let selected_bg = colors.element_selected;
+            // Argus's menu marks the row under the pointer and the row chosen
+            // by the keyboard with the same 4.5% hover fill.
+            let selected_bg = colors.ghost_element_hover;
             let hover_bg = colors.ghost_element_hover;
             let accent = colors.text_accent;
             let context = self.context;
@@ -1287,9 +1290,9 @@ impl Render for CommandPalette {
                                 .items_center()
                                 .w_full()
                                 .h(rems_from_px(ROW_HEIGHT))
-                                .px_2()
-                                .gap_3()
-                                .rounded_medium()
+                                .px(px(10.))
+                                .gap(px(10.))
+                                .rounded_small()
                                 // Hover never restyles the selected row. On the
                                 // frame the palette opens under a resting
                                 // pointer, gpui can still report the previous
@@ -1308,7 +1311,7 @@ impl Render for CommandPalette {
                                 .child(
                                     div()
                                         .flex_none()
-                                        .text_sm()
+                                        .text_size(rems_from_px(13.))
                                         .whitespace_nowrap()
                                         .text_color(if row.available {
                                             colors.text

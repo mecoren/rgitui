@@ -21,9 +21,9 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, rems, App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
-    Rems, Render, ScrollEvent, SharedString, Subscription, UTF16Selection, Window,
+    div, px, App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Rems, Render,
+    ScrollEvent, SharedString, Subscription, UTF16Selection, Window,
 };
 use rgitui_theme::{rems_from_px, ActiveTheme, Color, Radius};
 use unicode_segmentation::UnicodeSegmentation;
@@ -99,11 +99,6 @@ use text_actions::*;
 /// blink time; 500ms is Zed's and within a few milliseconds of the Windows
 /// (530ms) and macOS defaults.
 const BLINK_INTERVAL: Duration = Duration::from_millis(500);
-
-/// How long the caret blinks after the last input before it stays solid.
-/// Windows stops caret blinking after five seconds by default; stopping also
-/// means an idle focused field does not keep the window repainting.
-const BLINK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Key bindings for every [`TextInput`], in the `TextInput` key context, with
 /// the platform's conventions (Option for words and Command for lines on
@@ -241,18 +236,14 @@ struct Drag {
 }
 
 /// The caret's blink cycle. Runs only while the field is focused in an active
-/// window, restarts solid on every input, and stops (solid) after
-/// [`BLINK_TIMEOUT`], so an idle field schedules nothing.
+/// window, and restarts solid on every input, as Argus's field does.
 #[derive(Debug, Default)]
 struct Blink {
     /// Bumped to cancel the pending timer.
     epoch: usize,
     running: bool,
     hidden: bool,
-    toggles_left: u32,
 }
-
-const BLINK_TOGGLES: u32 = (BLINK_TIMEOUT.as_millis() / BLINK_INTERVAL.as_millis()) as u32 / 2 * 2;
 
 pub struct TextInput {
     buffer: EditBuffer,
@@ -527,12 +518,13 @@ impl TextInput {
 
     fn font_size(&self, window: &Window) -> Pixels {
         self.font_size
-            .unwrap_or(rems(0.875))
+            .unwrap_or(rems_from_px(rgitui_theme::TypeSize::BODY))
             .to_pixels(window.rem_size())
     }
 
     fn line_height(&self, window: &Window) -> Pixels {
-        self.font_size(window) + px(6.)
+        // The component library's 1.25 line height for fields.
+        px(f32::from(self.font_size(window)) * 1.25)
     }
 
     fn snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) -> element::Snapshot {
@@ -560,11 +552,8 @@ impl TextInput {
             font_size: self.font_size(window),
             line_height: self.line_height(window),
             text_color,
-            caret_color: colors.text_accent,
-            selection_color: gpui::Hsla {
-                a: 0.3,
-                ..colors.text_accent
-            },
+            caret_color: colors.caret,
+            selection_color: colors.text_selection_background,
             scrollbar_color: colors.scrollbar_thumb_background,
             scroll: self.scroll,
             autoscroll: self.autoscroll,
@@ -598,7 +587,6 @@ impl TextInput {
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
         self.blink.epoch += 1;
         self.blink.hidden = false;
-        self.blink.toggles_left = BLINK_TOGGLES;
         if self.blink.running {
             self.schedule_blink(self.blink.epoch, cx);
         }
@@ -613,15 +601,12 @@ impl TextInput {
     }
 
     fn blink_tick(&mut self, epoch: usize, cx: &mut Context<Self>) {
-        if epoch != self.blink.epoch || !self.blink.running || self.blink.toggles_left == 0 {
+        if epoch != self.blink.epoch || !self.blink.running {
             return;
         }
-        self.blink.toggles_left -= 1;
         self.blink.hidden = !self.blink.hidden;
         cx.notify();
-        if self.blink.toggles_left > 0 {
-            self.schedule_blink(epoch, cx);
-        }
+        self.schedule_blink(epoch, cx);
     }
 
     fn register_listeners(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1198,10 +1183,8 @@ impl Render for TextInput {
             // the resting stroke (Fluent's focus treatment).
             colors.border
         };
-        // Hover only firms up the resting border. Using the focus colour here
-        // made a hovered field look focused, so two fields could appear to own
-        // the caret at once.
-        let hover_border = colors.border_focused.opacity(0.5);
+        // No hover state: Argus's field keeps its resting stroke until focus,
+        // which then draws the accent edge below.
         // The field keeps its background when focused: the focus border is the
         // signal, and a background swap made the text appear to jump.
         let bg = if inactive {
@@ -1384,9 +1367,6 @@ impl Render for TextInput {
             .border_1()
             .border_color(border_color)
             .bg(bg)
-            .when(!is_focused && !inactive && !self.invalid, move |el| {
-                el.hover(move |s| s.border_color(hover_border))
-            })
             .when(self.disabled, |el| el.cursor_not_allowed())
             .when(!self.disabled, |el| el.cursor_text())
             .text_size(font_size)
@@ -1398,6 +1378,18 @@ impl Render for TextInput {
             })
             .overflow_hidden()
             .child(text_area)
+            .when(!is_focused && !self.invalid, |el| {
+                // Fluent's stronger bottom edge, laid over the 1 px stroke.
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(3.))
+                        .right(px(3.))
+                        .bottom_0()
+                        .h(px(1.))
+                        .bg(colors.control_edge),
+                )
+            })
             .when(show_clear, |el| {
                 el.child(
                     IconButton::new("text-input-clear", IconName::X)
@@ -1411,13 +1403,13 @@ impl Render for TextInput {
                 )
             })
             .when(is_focused && !self.disabled && !self.invalid, |el| {
-                // Fluent's focus edge: 2px of accent along the bottom, inside
-                // the border, so the box does not grow.
+                // Fluent's focus edge: 2px of accent along the bottom, inset
+                // 3px from each corner, inside the border.
                 el.child(
                     div()
                         .absolute()
-                        .left_0()
-                        .right_0()
+                        .left(px(3.))
+                        .right(px(3.))
                         .bottom_0()
                         .h(px(2.))
                         .bg(colors.accent),

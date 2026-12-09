@@ -210,7 +210,7 @@ impl Render for ToastLayer {
             .flex()
             .flex_col()
             .items_center()
-            .gap_1p5();
+            .gap_2();
 
         for entry in &self.toasts {
             let toast_id = entry.id;
@@ -255,7 +255,7 @@ impl Render for ToastLayer {
 
             let row = div()
                 .id(ElementId::NamedInteger("toast-row".into(), toast_id as u64))
-                .w(px(440.))
+                .w(px(380.))
                 .max_w(gpui::relative(0.9))
                 .on_hover(move |hovered, _, cx| {
                     entity

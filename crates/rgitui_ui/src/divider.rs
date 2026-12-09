@@ -45,7 +45,7 @@ impl RenderOnce for VerticalDivider {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let border_color = cx.colors().border_variant;
         div()
-            .h(px(16.))
+            .h(px(20.))
             .w(px(1.))
             .mx(px(4.))
             .bg(border_color)

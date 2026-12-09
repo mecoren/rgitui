@@ -4430,8 +4430,11 @@ fn view_option<T: Copy + PartialEq + 'static>(
                 } else {
                     ButtonStyle::Subtle
                 })
-                .selected(selected)
-                .color(Color::Muted)
+                .color(if selected {
+                    Color::Default
+                } else {
+                    Color::Muted
+                })
                 .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                     options::update_diff_settings(cx, |diff| set(diff, value));
                 }),
@@ -5061,8 +5064,11 @@ impl DiffViewer {
                         } else {
                             ButtonStyle::Subtle
                         })
-                        .selected(self.partial_mode)
-                        .color(Color::Muted)
+                        .color(if self.partial_mode {
+                            Color::Default
+                        } else {
+                            Color::Muted
+                        })
                         .tooltip_fn(rgitui_ui::Tooltip::with_shortcut(
                             t!("diff.lines.tooltip", keys = line_keys),
                             key_hint("p"),
@@ -5277,8 +5283,11 @@ impl DiffViewer {
                 } else {
                     ButtonStyle::Subtle
                 })
-                .selected(selected)
-                .color(Color::Muted)
+                .color(if selected {
+                    Color::Default
+                } else {
+                    Color::Muted
+                })
                 .tooltip_fn(rgitui_ui::Tooltip::with_shortcut(tooltip, key_hint(key)))
         };
         div()
@@ -5342,8 +5351,11 @@ impl DiffViewer {
                 } else {
                     ButtonStyle::Subtle
                 })
-                .selected(selected)
-                .color(Color::Muted)
+                .color(if selected {
+                    Color::Default
+                } else {
+                    Color::Muted
+                })
                 .tooltip_fn(rgitui_ui::Tooltip::with_shortcut(tooltip, key_hint("m")))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.toggle_rendered(cx);

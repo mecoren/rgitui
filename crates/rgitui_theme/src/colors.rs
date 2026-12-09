@@ -13,6 +13,9 @@ pub struct ThemeColors {
     /// Title, tab and status bars, and side panels. May be translucent over
     /// the window ground.
     pub surface_background: Hsla,
+    /// Raised marks and pills drawn over `surface_background`: the selected
+    /// navigation row and the segmented control's track.
+    pub layer_strong: Hsla,
     /// Popovers, menus and dialogs. Opaque, because their shadow is painted
     /// underneath the whole surface.
     pub elevated_surface_background: Hsla,
@@ -46,9 +49,14 @@ pub struct ThemeColors {
     /// The fill of a selected list or table row. Argus uses the accent at 15%
     /// rather than a text overlay, so selection reads as part of the accent.
     pub selection_background: Hsla,
+    /// The fill behind a selected range of text in a field. Argus's fields use
+    /// the component library's blue at 30%, not the accent.
+    pub text_selection_background: Hsla,
 
     // -- Text --
     pub text: Hsla,
+    /// The insertion caret in a text field.
+    pub caret: Hsla,
     pub text_muted: Hsla,
     pub text_placeholder: Hsla,
     pub text_disabled: Hsla,

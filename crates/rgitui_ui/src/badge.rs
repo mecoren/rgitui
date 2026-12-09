@@ -77,25 +77,25 @@ impl Badge {
 
 impl RenderOnce for Badge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ink = cx.colors().text;
         let (color, bg) = if self.muted {
             (Color::Muted, cx.colors().ghost_element_hover)
         } else {
             let text_color = self.color.color(cx);
             (
-                self.color,
+                Color::Custom(text_color.blend(ink.opacity(0.22))),
                 Hsla {
-                    a: 0.15,
+                    a: 0.18,
                     ..text_color
                 },
             )
         };
 
-        // The tint already marks the chip; regular weight keeps a row of refs
-        // from shouting over the commit message beside it.
+        // Argus's count pill: 11 px semibold on an 18% tint.
         let weight = if self.bold {
             gpui::FontWeight::BOLD
         } else {
-            gpui::FontWeight::MEDIUM
+            gpui::FontWeight::SEMIBOLD
         };
 
         let mut label = Label::new(self.text)
@@ -111,12 +111,8 @@ impl RenderOnce for Badge {
         div()
             .h_flex()
             .gap(px(2.))
-            .px(if self.compact { px(4.) } else { px(6.) })
-            .h(rgitui_theme::rems_from_px(if self.compact {
-                18.
-            } else {
-                20.
-            }))
+            .px(if self.compact { px(4.) } else { px(7.) })
+            .h(rgitui_theme::rems_from_px(18.))
             .rounded_full()
             .bg(bg)
             .overflow_x_hidden()

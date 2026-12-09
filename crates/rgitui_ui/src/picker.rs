@@ -503,24 +503,7 @@ impl Picker {
     }
 }
 
-/// The check column shared by every entry, so names line up whether or not a
-/// row is the current choice.
-fn selection_mark(is_selected: bool) -> Div {
-    div().w(px(14.)).flex_shrink_0().when(is_selected, |el| {
-        el.child(
-            Icon::new(IconName::Check)
-                .size(IconSize::XSmall)
-                .color(Color::Accent),
-        )
-    })
-}
-
-fn row_contents(
-    entry: Stateful<Div>,
-    row: &PickerRow,
-    is_selected: bool,
-    badge_background: Hsla,
-) -> Stateful<Div> {
+fn row_contents(entry: Stateful<Div>, row: &PickerRow, badge_background: Hsla) -> Stateful<Div> {
     let mut badges = div().flex().flex_row().flex_shrink_0().gap(px(4.));
     for badge in &row.badges {
         badges = badges.child(
@@ -537,7 +520,6 @@ fn row_contents(
     }
 
     entry
-        .child(selection_mark(is_selected))
         .child(
             div()
                 .flex()
@@ -546,13 +528,13 @@ fn row_contents(
                 .min_w_0()
                 .child(
                     Label::new(row.primary.clone())
-                        .size(LabelSize::Small)
+                        .size(LabelSize::Default)
                         .truncate(),
                 )
                 .when_some(row.secondary.clone(), |el, secondary| {
                     el.child(
                         Label::new(secondary)
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted)
                             .truncate(),
                     )
@@ -571,7 +553,7 @@ fn row_contents(
 }
 
 fn custom_contents(entry: Stateful<Div>, id: &str) -> Stateful<Div> {
-    entry.child(selection_mark(false)).child(
+    entry.child(
         div()
             .flex()
             .flex_col()
@@ -688,15 +670,16 @@ impl Render for Picker {
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(px(10.))
                                 .h(rems_from_px(ROW_HEIGHT))
                                 .px(px(10.))
+                                .rounded_small()
                                 .cursor_pointer()
-                                // The highlighted row keeps its background
-                                // under the pointer; only the others hover.
+                                // Argus's menu marks the highlighted row with
+                                // the same 4.5% fill as a hovered one.
                                 .map(|el| {
                                     if index == this.highlighted {
-                                        el.bg(colors.ghost_element_selected)
+                                        el.bg(colors.ghost_element_hover)
                                     } else {
                                         el.hover(|style| style.bg(colors.ghost_element_hover))
                                     }
@@ -708,8 +691,7 @@ impl Render for Picker {
                             match this.entries.get(index) {
                                 Some(PickerEntry::Row(row)) => {
                                     let row = &this.rows[*row];
-                                    let is_selected = this.selected_id.as_ref() == Some(&row.id);
-                                    row_contents(entry, row, is_selected, colors.element_background)
+                                    row_contents(entry, row, colors.element_background)
                                 }
                                 Some(PickerEntry::Custom(id)) => custom_contents(entry, id),
                                 None => entry,

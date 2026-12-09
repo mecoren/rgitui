@@ -113,23 +113,22 @@ impl RenderOnce for Checkbox {
             );
         }
 
-        // Labeled variant: the whole row is the hit target, padded to exceed the
-        // ~24px accessible minimum, and keyboard-toggleable when focused.
+        // Labeled variant: the whole row is the hit target, and
+        // keyboard-toggleable when focused. Argus's checkbox row has no extra
+        // padding; the label is control text at 14 px.
         if let Some(label) = self.label {
             let mut row = div()
                 .id(self.id)
                 .flex()
                 .items_center()
                 .gap_2()
-                .px(px(6.))
-                .py(px(4.))
                 .rounded(Radius::MEDIUM)
                 // Transparent until keyboard focus arrives, so the focus ring
                 // does not move the row.
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .child(box_el)
-                .child(Label::new(label).size(LabelSize::Small));
+                .child(Label::new(label).size(LabelSize::Default));
 
             if self.disabled {
                 row = row.opacity(0.5);

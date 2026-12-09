@@ -376,40 +376,44 @@ impl Render for Select {
         let is_placeholder = self.selected.is_none();
 
         let trigger_bounds = self.trigger_bounds.clone();
-        let mut trigger = div()
-            .id(self.id.clone())
-            .track_focus(&self.focus_handle)
-            .tab_index(self.tab_index)
-            // Not `h_flex()`: this row owns its own alignment and the forced
-            // vertical centring interferes once a detail line is present.
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            // Same height, padding and radius as `TextInput`, so a select and
-            // a text field side by side in a form line up.
-            .h(rems_from_px(32.))
-            .px(px(10.))
-            .rounded(Radius::SMALL)
-            .border_1()
-            .border_color(colors.border)
-            .bg(if self.disabled {
-                colors.element_disabled
-            } else {
-                colors.input_background
-            })
-            .focus_visible({
-                let focused = colors.border_focused;
-                move |style: StyleRefinement| style.border_color(focused)
-            })
-            .on_key_down(cx.listener(Self::on_key_down))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
+        let mut trigger =
+            div()
+                .id(self.id.clone())
+                .track_focus(&self.focus_handle)
+                .tab_index(self.tab_index)
+                // Not `h_flex()`: this row owns its own alignment and the forced
+                // vertical centring interferes once a detail line is present.
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.))
+                // Same height, padding and radius as `TextInput`, so a select and
+                // a text field side by side in a form line up.
+                .h(rems_from_px(32.))
+                .pl(px(11.))
+                .pr(px(10.))
+                .rounded(Radius::SMALL)
+                .border_1()
+                .border_color(colors.border)
+                .bg(if self.disabled {
+                    colors.element_disabled
+                } else if self.open {
+                    colors.element_hover
+                } else {
+                    colors.input_background
+                })
+                .focus_visible({
+                    let focused = colors.border_focused;
+                    move |style: StyleRefinement| style.border_color(focused)
+                })
+                .on_key_down(cx.listener(Self::on_key_down))
+                .when(!self.disabled && !self.open, |el| {
+                    el.hover(|style| style.bg(colors.element_hover))
+                })
+                .child(
+                    div().flex_1().min_w_0().child(
                         Label::new(label)
-                            .size(LabelSize::Small)
+                            .size(LabelSize::Default)
                             .color(if self.disabled {
                                 Color::Disabled
                             } else if is_placeholder {
@@ -418,20 +422,30 @@ impl Render for Select {
                                 Color::Default
                             }),
                     ),
-            )
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .size(IconSize::XSmall)
-                    .color(Color::Muted),
-            )
-            .child(
-                canvas(
-                    move |bounds, _, _| trigger_bounds.set(bounds),
-                    |_, _, _, _| {},
                 )
-                .absolute()
-                .size_full(),
-            );
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                )
+                .child(
+                    // Fluent's stronger bottom edge, laid over the 1 px stroke.
+                    div()
+                        .absolute()
+                        .left(px(3.))
+                        .right(px(3.))
+                        .bottom_0()
+                        .h(px(1.))
+                        .bg(colors.control_edge),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _, _| trigger_bounds.set(bounds),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                );
 
         if self.full_width {
             trigger = trigger.w_full();
@@ -440,14 +454,13 @@ impl Render for Select {
         }
 
         if !self.disabled {
-            trigger = trigger
-                .cursor_pointer()
-                // A hovered select must not look focused; see `TextInput`.
-                .hover(|style| style.border_color(colors.border_focused.opacity(0.5)))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle(cx);
-                }));
+            trigger =
+                trigger
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle(cx);
+                    }));
         }
 
         let mut container = div().relative().child(trigger);
@@ -464,7 +477,7 @@ impl Render for Select {
             .id("select-menu")
             .flex()
             .flex_col()
-            .min_w(trigger.size.width.max(px(200.)))
+            .min_w(trigger.size.width)
             .max_h(px(280.))
             .overflow_y_scroll()
             .track_scroll(&self.menu_scroll)
@@ -493,8 +506,8 @@ impl Render for Select {
                 .flex_row()
                 .items_center()
                 .gap(px(6.))
-                .h(rems_from_px(rgitui_theme::Metrics::MENU_ROW_HEIGHT))
-                .px(px(rgitui_theme::Metrics::CELL_PADDING_X))
+                .h(rems_from_px(32.))
+                .px(px(12.))
                 .rounded(Radius::SMALL)
                 .when(is_highlighted && !disabled, |el| {
                     el.bg(colors.ghost_element_hover)
@@ -503,10 +516,10 @@ impl Render for Select {
                     el.child(
                         div()
                             .absolute()
-                            .left(px(4.))
-                            .top(px(7.))
-                            .bottom(px(7.))
+                            .left_0()
+                            .top(px(8.))
                             .w(px(3.))
+                            .h(px(16.))
                             .rounded(px(2.))
                             .bg(colors.accent),
                     )
@@ -522,7 +535,7 @@ impl Render for Select {
                         .min_w_0()
                         .child(
                             Label::new(option.label.clone())
-                                .size(LabelSize::Small)
+                                .size(LabelSize::Default)
                                 .color(if disabled {
                                     Color::Disabled
                                 } else {
@@ -532,18 +545,11 @@ impl Render for Select {
                         .when_some(option.detail.clone(), |el, detail| {
                             el.child(
                                 Label::new(detail)
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )
                         }),
-                )
-                .when(is_selected, |el| {
-                    el.child(
-                        Icon::new(IconName::Check)
-                            .size(IconSize::XSmall)
-                            .color(Color::Accent),
-                    )
-                });
+                );
 
             if !disabled {
                 // The highlighted row keeps its background under the pointer.

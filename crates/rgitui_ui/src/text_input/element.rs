@@ -21,9 +21,8 @@ use gpui::{
 
 use super::{editing, TextInput};
 
-/// Width of the caret. Two pixels reads as a caret at every scale factor; one
-/// and a half blurred into an anti-aliased smear at 125%.
-pub(super) const CARET_WIDTH: Pixels = px(2.);
+/// Width of the caret. Argus's field draws a 1 px caret.
+pub(super) const CARET_WIDTH: Pixels = px(1.);
 
 /// Room kept at the right of a multi-line field for its scrollbar, always, so
 /// text does not reflow when the content starts to overflow.

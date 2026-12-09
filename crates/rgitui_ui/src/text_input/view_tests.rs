@@ -401,7 +401,7 @@ fn a_long_single_line_keeps_the_caret_in_view_while_typing() {
 }
 
 #[test]
-fn the_caret_blinks_after_input_and_then_stays_solid_so_an_idle_field_stops_repainting() {
+fn the_caret_blinks_while_the_field_is_focused() {
     let mut host = open(Host::single);
     host.update(|host, _, cx| host.input.update(cx, |input, cx| input.start_blink(cx)));
     let hidden = |host: &ViewTest<Host>| host.read(|host, cx| host.input.read(cx).blink.hidden);
@@ -417,19 +417,11 @@ fn the_caret_blinks_after_input_and_then_stays_solid_so_an_idle_field_stops_repa
     host.simulate_input("a");
     assert!(!hidden(&host));
 
-    // Past the timeout the caret stays on and nothing more is scheduled: the
-    // view is not notified again, so the window has no reason to redraw.
-    host.app()
-        .advance_clock(super::BLINK_TIMEOUT + super::BLINK_INTERVAL);
+    // Unlike a Windows caret, Argus's field keeps blinking while it has focus.
+    host.app().advance_clock(super::BLINK_INTERVAL);
+    assert!(hidden(&host), "still blinking");
+    host.app().advance_clock(super::BLINK_INTERVAL);
     assert!(!hidden(&host));
-    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
-    host.update(|host, _, cx| {
-        let notified = notified.clone();
-        cx.observe(&host.input, move |_, _, _| notified.set(notified.get() + 1))
-            .detach();
-    });
-    host.app().advance_clock(super::BLINK_TIMEOUT * 4);
-    assert_eq!(notified.get(), 0, "an idle field kept notifying");
 }
 
 #[test]
@@ -443,7 +435,7 @@ fn an_unfocused_field_stops_blinking_at_once() {
         cx.observe(&host.input, move |_, _, _| notified.set(notified.get() + 1))
             .detach();
     });
-    host.app().advance_clock(super::BLINK_TIMEOUT);
+    host.app().advance_clock(super::BLINK_INTERVAL * 4);
     assert_eq!(notified.get(), 0);
 }
 

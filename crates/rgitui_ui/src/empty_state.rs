@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{div, rems, AnyElement, App, SharedString, Window};
+use gpui::{div, px, rems, AnyElement, App, SharedString, Window};
 use rgitui_theme::Color;
 
 use crate::{Icon, IconName, IconSize, Label, LabelSize};
@@ -58,15 +58,13 @@ impl RenderOnce for EmptyState {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_1()
+            .gap(px(12.))
             .p_4()
             .when_some(self.icon, |col, icon| {
                 col.child(
-                    div().pb_1().child(
-                        Icon::new(icon)
-                            .size(IconSize::Medium)
-                            .color(Color::Disabled),
-                    ),
+                    Icon::new(icon)
+                        .size(IconSize::Custom(rgitui_theme::rems_from_px(20.)))
+                        .color(Color::Disabled),
                 )
             })
             // The text lines take the panel's width (capped for readability)
@@ -76,7 +74,7 @@ impl RenderOnce for EmptyState {
             .child(
                 div().w_full().max_w(rems(28.)).text_center().child(
                     Label::new(self.title)
-                        .size(LabelSize::Small)
+                        .size(LabelSize::Default)
                         .color(Color::Muted),
                 ),
             )
@@ -84,7 +82,7 @@ impl RenderOnce for EmptyState {
                 col.child(
                     div().w_full().max_w(rems(28.)).text_center().child(
                         Label::new(description)
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Placeholder),
                     ),
                 )

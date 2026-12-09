@@ -1,9 +1,17 @@
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, App, ClickEvent, CursorStyle, ElementId, SharedString, Window};
-use rgitui_theme::{ActiveTheme, Color, StyledExt};
+use rgitui_theme::{rems_from_px, ActiveTheme, Color, StyledExt, ThemeColors, TypeSize};
 use smallvec::SmallVec;
 
-use crate::{IconButton, IconName, Label, LabelSize};
+use crate::{IconButton, IconName};
+
+fn tab_label_color(active: bool, hovered: bool, colors: &ThemeColors) -> gpui::Hsla {
+    if active || hovered {
+        colors.text
+    } else {
+        colors.text_muted
+    }
+}
 
 /// A single tab in a tab bar.
 #[derive(IntoElement)]
@@ -89,11 +97,8 @@ impl RenderOnce for Tab {
             colors.tab_inactive_background
         };
 
-        let label_color = if self.active {
-            Color::Default
-        } else {
-            Color::Muted
-        };
+        let label_color = tab_label_color(self.active, false, colors);
+        let hover_label_color = tab_label_color(false, true, colors);
 
         let active_bg = colors.ghost_element_active;
 
@@ -105,7 +110,7 @@ impl RenderOnce for Tab {
             // Fill the bar so the active indicator sits on the bar's bottom
             // edge instead of floating a pixel above it.
             .h_full()
-            .px_2()
+            .px(px(12.))
             .gap_1()
             .bg(bg)
             .cursor(CursorStyle::PointingHand)
@@ -139,17 +144,23 @@ impl RenderOnce for Tab {
             );
         }
 
-        tab = tab.child(
-            Label::new(self.label)
-                .size(LabelSize::Default)
-                .weight(if self.active {
-                    gpui::FontWeight::MEDIUM
-                } else {
-                    gpui::FontWeight::NORMAL
-                })
-                .color(label_color)
-                .truncate(),
-        );
+        let mut label = div()
+            .min_w_0()
+            .overflow_x_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(rems_from_px(TypeSize::BODY))
+            .font_weight(if self.active {
+                gpui::FontWeight::MEDIUM
+            } else {
+                gpui::FontWeight::NORMAL
+            })
+            .text_color(label_color)
+            .child(self.label);
+        if !self.active {
+            label = label.group_hover("tab", move |style| style.text_color(hover_label_color));
+        }
+        tab = tab.child(label);
 
         if self.unseen {
             tab = tab.child(
@@ -278,5 +289,20 @@ impl RenderOnce for TabBar {
         }
 
         bar
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inactive_tab_text_turns_ink_while_the_whole_tab_is_hovered() {
+        let colors = rgitui_theme::argus::dark().colors;
+
+        assert_eq!(tab_label_color(false, false, &colors), colors.text_muted);
+        assert_eq!(tab_label_color(false, true, &colors), colors.text);
+        assert_eq!(tab_label_color(true, false, &colors), colors.text);
+        assert_eq!(tab_label_color(true, true, &colors), colors.text);
     }
 }

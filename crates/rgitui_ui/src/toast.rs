@@ -136,7 +136,7 @@ impl RenderOnce for Toast {
                     .flex_1()
                     .min_w_0()
                     .h_flex()
-                    .gap_2()
+                    .gap(px(10.))
                     .pl(px(12.))
                     .pr(px(8.))
                     .py(px(10.))
@@ -159,7 +159,7 @@ impl RenderOnce for Toast {
                             })
                             .child(
                                 Label::new(self.message)
-                                    .size(LabelSize::Small)
+                                    .size(LabelSize::Default)
                                     .color(Color::Default),
                             ),
                     )
