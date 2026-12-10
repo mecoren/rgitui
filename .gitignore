@@ -39,6 +39,10 @@ ROADMAP.md
 # Claude Code memory (session-specific)
 memory/
 
+# Local agent state and session ledgers
+.zcode/
+.goal-loop-ledger.md
+
 # Python bytecode
 __pycache__/
 *.py[cod]
