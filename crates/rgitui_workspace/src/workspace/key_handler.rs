@@ -48,6 +48,7 @@ impl Workspace {
             || self.dialogs.rename_dialog.read(cx).is_visible()
             || self.overlays.repo_opener.read(cx).is_visible()
             || self.dialogs.confirm_dialog.read(cx).is_visible()
+            || self.dialogs.identity_dialog.read(cx).is_visible()
             || self.dialogs.stash_branch_dialog.read(cx).is_visible()
             || self.overlays.shortcuts_help.read(cx).is_visible()
             || self.overlays.workspace_switcher.read(cx).is_visible()

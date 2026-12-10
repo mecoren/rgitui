@@ -1,16 +1,26 @@
-use std::time::Instant;
+use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{div, px, ClickEvent, Context, SharedString};
+use gpui::{
+    div, px, relative, Animation, AnimationExt, ClickEvent, Context, ElementId, SharedString,
+};
 use rgitui_git::{GitOperationKind, GitOperationUpdate, PullAttempt, PullLocalChanges};
+use rgitui_i18n::{t, Message};
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
 use rgitui_ui::{
-    scrollable, ButtonSize, ButtonStyle, Icon, IconButton, IconName, IconSize, Label, LabelSize,
+    ButtonSize, ButtonStyle, Icon, IconButton, IconName, IconSize, Label, LabelSize, Tooltip,
 };
 
-use crate::{RunningOperation, ToastKind};
+use crate::operation_progress_dialog::{
+    output_lines, FinishedOperation, OperationProgress, RunningOperation,
+};
+use crate::ToastKind;
 
-use super::{Workspace, OPERATION_OUTPUT_AUTO_HIDE_SECS};
+use super::{OperationOutput, Workspace, OPERATION_OUTPUT_AUTO_HIDE_SECS};
+
+/// How many finished-operation cards stay in the corner. A new one pushes the
+/// oldest out, so a run of operations cannot fill the window.
+const MAX_OPERATION_OUTPUTS: usize = 5;
 
 impl Workspace {
     /// Opens the progress dialog for a running operation, from the status bar.
@@ -19,29 +29,65 @@ impl Workspace {
         operation: RunningOperation,
         cx: &mut Context<Self>,
     ) {
-        self.overlays
-            .operation_progress
-            .update(cx, |dialog, cx| dialog.show(operation, cx));
+        self.overlays.operation_progress.update(cx, |dialog, cx| {
+            dialog.show(OperationProgress::Running(operation), cx)
+        });
     }
 
-    pub(super) fn schedule_operation_output_auto_hide(
+    /// Opens the progress dialog for a finished operation, from its card, with
+    /// the operation's complete output.
+    pub(super) fn open_operation_output(
         &mut self,
-        timestamp: Instant,
+        operation: FinishedOperation,
         cx: &mut Context<Self>,
     ) {
+        self.overlays.operation_progress.update(cx, |dialog, cx| {
+            dialog.show(OperationProgress::Finished(operation), cx)
+        });
+    }
+
+    /// Adds a finished operation's report to the corner stack and returns the
+    /// id its card and timer are keyed on.
+    pub(super) fn push_operation_output(
+        &mut self,
+        summary: Message,
+        output: Message,
+        is_error: bool,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.operations.next_operation_output_id;
+        self.operations.next_operation_output_id += 1;
+        self.operations.operation_outputs.push(OperationOutput {
+            id,
+            summary,
+            output,
+            is_error,
+        });
+        if self.operations.operation_outputs.len() > MAX_OPERATION_OUTPUTS {
+            let excess = self.operations.operation_outputs.len() - MAX_OPERATION_OUTPUTS;
+            self.operations.operation_outputs.drain(..excess);
+        }
+        cx.notify();
+        id
+    }
+
+    /// Removes the report `id` once its time is up. An error stays until the
+    /// user dismisses it.
+    pub(super) fn schedule_operation_output_auto_hide(&mut self, id: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
             cx.background_executor()
-                .timer(std::time::Duration::from_secs(
-                    OPERATION_OUTPUT_AUTO_HIDE_SECS,
-                ))
+                .timer(Duration::from_secs(OPERATION_OUTPUT_AUTO_HIDE_SECS))
                 .await;
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
-                    if let Some(output) = &this.operations.last_operation_output {
-                        if output.timestamp == timestamp && !output.expanded && !output.is_error {
-                            this.operations.last_operation_output = None;
-                            cx.notify();
-                        }
+                    let is_error = this
+                        .operations
+                        .operation_outputs
+                        .iter()
+                        .find(|output| output.id == id)
+                        .is_none_or(|output| output.is_error);
+                    if !is_error {
+                        this.dismiss_operation_output(id, cx);
                     }
                 })
                 .ok();
@@ -50,11 +96,47 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn render_operation_output_bar(
+    fn dismiss_operation_output(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.operations
+            .operation_outputs
+            .retain(|output| output.id != id);
+        cx.notify();
+    }
+
+    /// The stack of finished operations in the window's top-right corner,
+    /// newest first. Clicking a card opens the operation's complete output in
+    /// the dialog the status bar opens for a running operation.
+    pub(super) fn render_operation_output_cards(
         &self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let output = self.operations.last_operation_output.as_ref()?;
+        if self.operations.operation_outputs.is_empty() {
+            return None;
+        }
+
+        let mut stack = div()
+            .id("operation-output-stack")
+            .absolute()
+            .top(px(8.))
+            .right(px(8.))
+            .w(px(380.))
+            .max_w(relative(0.9))
+            .v_flex()
+            .gap(px(8.));
+        // Newest on top, so a new report never hides behind the ones before it.
+        for output in self.operations.operation_outputs.iter().rev() {
+            stack = stack.child(self.render_operation_output_card(output, cx));
+        }
+        Some(stack.into_any_element())
+    }
+
+    /// One finished operation's card, with the bar that counts down the time
+    /// it has left.
+    fn render_operation_output_card(
+        &self,
+        output: &OperationOutput,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let colors = cx.colors().clone();
 
         let accent = if output.is_error {
@@ -62,13 +144,14 @@ impl Workspace {
         } else {
             cx.status().success
         };
-        let bg = if output.is_error {
-            cx.status().error_background
-        } else {
-            cx.status().success_background
-        };
+        // Hover must not replace the card's surface with a translucent overlay
+        // colour, or whatever is behind the card shows through it. Blending the
+        // overlay into the surface keeps the result opaque.
+        let hover_bg = colors
+            .elevated_surface_background
+            .blend(colors.ghost_element_hover);
         let icon = if output.is_error {
-            IconName::FileConflict
+            IconName::XCircle
         } else {
             IconName::Check
         };
@@ -78,98 +161,103 @@ impl Workspace {
             Color::Success
         };
 
-        let operation_label = output.operation.translated();
+        let id = output.id;
+        let summary = output.summary.translated();
         let full_output = output.output.translated();
-        let first_line: SharedString = full_output.lines().next().unwrap_or("").to_string().into();
-        let expanded = output.expanded;
-        let has_multiple_lines = full_output.lines().count() > 1;
+        let first_line: SharedString = output_lines(&full_output).next().unwrap_or("").into();
+        let opened = FinishedOperation {
+            summary: output.summary.clone(),
+            output: output.output.clone(),
+            is_error: output.is_error,
+        };
 
-        let mut bar = div()
-            .id("operation-output-bar")
+        // A success hides itself when the bar runs out; an error stays until
+        // dismissed, so it gets no bar. The bar is inset rather than laid along
+        // the card's edge: gpui clips a child to a rectangle, so an edge-to-edge
+        // strip would show square ends over the card's rounded corners.
+        let countdown = (!output.is_error).then(|| {
+            div()
+                .absolute()
+                .left(px(10.))
+                .right(px(10.))
+                .bottom(px(5.))
+                .h(px(2.))
+                .rounded(px(1.))
+                .bg(colors.border)
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(1.0))
+                        .rounded(px(1.))
+                        .bg(accent)
+                        .with_animation(
+                            ElementId::NamedInteger("operation-output-countdown".into(), id),
+                            Animation::new(Duration::from_secs(OPERATION_OUTPUT_AUTO_HIDE_SECS))
+                                .with_max_fps(20.),
+                            |bar, delta| bar.w(relative(1.0 - delta)),
+                        ),
+                )
+        });
+
+        div()
+            .id(ElementId::NamedInteger("operation-output-card".into(), id))
+            .occlude()
+            .w_full()
             .v_flex()
-            .w_full()
-            .bg(bg)
-            .border_b_1()
-            .border_color(accent);
-
-        let mut header = div()
-            .h_flex()
-            .w_full()
-            .min_h(px(28.))
+            .gap(px(2.))
             .px(px(10.))
-            .py(px(2.))
-            .gap(px(6.))
-            .items_center()
-            .child(Icon::new(icon).size(IconSize::XSmall).color(icon_color))
+            .pt(px(8.))
+            // Room for the countdown bar under the last line.
+            .pb(px(13.))
+            // Elevation supplies the surface, shadow, radius and border; the
+            // accent colour comes after it, or it would be overridden.
+            .elevation_3(cx)
+            .border_color(accent)
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover_bg))
+            .tooltip(Tooltip::text(t!("operation_progress.open.tooltip")))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_operation_output(opened.clone(), cx);
+            }))
             .child(
-                Label::new(operation_label)
-                    .size(LabelSize::XSmall)
-                    .weight(gpui::FontWeight::SEMIBOLD),
+                div()
+                    .h_flex()
+                    .w_full()
+                    .gap(px(6.))
+                    .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
+                    .child(div().flex_1().min_w_0().child(Label::new(summary).body()))
+                    .child(
+                        Icon::new(IconName::Maximize)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        IconButton::new(
+                            ElementId::NamedInteger("operation-output-dismiss".into(), id),
+                            IconName::X,
+                        )
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Transparent)
+                        .color(Color::Muted)
+                        .tooltip(t!("common.close"))
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.dismiss_operation_output(id, cx);
+                            },
+                        )),
+                    ),
             )
             .child(
-                div().flex_1().min_w_0().overflow_hidden().child(
+                div().w_full().min_w_0().child(
                     Label::new(first_line)
                         .size(LabelSize::XSmall)
                         .color(Color::Muted)
                         .truncate(),
                 ),
-            );
-
-        if has_multiple_lines {
-            header = header.child(
-                IconButton::new(
-                    "output-expand",
-                    if expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    },
-                )
-                .size(ButtonSize::Compact)
-                .style(ButtonStyle::Transparent)
-                .color(Color::Muted)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if let Some(op_output) = &mut this.operations.last_operation_output {
-                        op_output.expanded = !op_output.expanded;
-                    }
-                    cx.notify();
-                })),
-            );
-        }
-
-        header = header.child(
-            IconButton::new("output-dismiss", IconName::X)
-                .size(ButtonSize::Compact)
-                .style(ButtonStyle::Transparent)
-                .color(Color::Muted)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.operations.last_operation_output = None;
-                    cx.notify();
-                })),
-        );
-
-        bar = bar.child(header);
-
-        if expanded {
-            bar = bar.child(scrollable(
-                "operation-output-scroll",
-                div()
-                    .id("operation-output-content")
-                    .w_full()
-                    .max_h(px(120.))
-                    .px(px(10.))
-                    .pb(px(6.))
-                    .child(
-                        div()
-                            .code_text(cx)
-                            .text_color(colors.text_muted)
-                            .whitespace_nowrap()
-                            .child(full_output),
-                    ),
-            ));
-        }
-
-        Some(bar.into_any_element())
+            )
+            .when_some(countdown, |card, bar| card.child(bar))
     }
 
     /// What Pull does about uncommitted changes, as chosen in Settings.

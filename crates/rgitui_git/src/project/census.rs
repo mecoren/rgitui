@@ -92,6 +92,8 @@ impl HeapSize for Paths<'_> {
             + self.0.default_branch.heap_size(census)
             + self.0.current_user_name.heap_size(census)
             + self.0.current_user_email.heap_size(census)
+            + self.0.global_user_name.heap_size(census)
+            + self.0.global_user_email.heap_size(census)
             + self.0.commit_author_filter.heap_size(census)
     }
 }

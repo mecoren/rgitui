@@ -516,6 +516,15 @@ impl Render for Workspace {
             None => head_display_name(project.head_branch(), project.head_oid()),
         }
         .into();
+        // What git commits as here, shown at the right of the title bar.
+        let identity = (
+            project
+                .current_user_name()
+                .map(|name| SharedString::from(name.to_string())),
+            project
+                .current_user_email()
+                .map(|email| SharedString::from(email.to_string())),
+        );
         let (has_changes, staged_count, unstaged_count) = match active_tab.inspecting_worktree {
             // An inspected worktree whose status has not been computed yet
             // reports no changes rather than borrowing the main checkout's
@@ -902,7 +911,7 @@ impl Render for Workspace {
             None
         };
 
-        let operation_output_bar = self.render_operation_output_bar(cx);
+        let operation_output_cards = self.render_operation_output_cards(cx);
         let update_banner = self.render_update_banner(cx);
         let detached_head_banner =
             detached_head.map(|head| self.render_detached_head_banner(head, cx));
@@ -915,6 +924,13 @@ impl Render for Workspace {
             let title = TitleBar::new(repo_name.clone(), branch_name.clone())
                 .has_changes(has_changes)
                 .head_detached(head_detached)
+                .identity(
+                    identity.0,
+                    identity.1,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.open_identity_dialog(cx);
+                    }),
+                )
                 .on_repo_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.overlays
                         .repo_opener
@@ -965,7 +981,6 @@ impl Render for Workspace {
             .child(active_tab.toolbar.clone())
             .when_some(update_banner, |el, banner| el.child(banner))
             .when_some(operation_banner, |el, banner| el.child(banner))
-            .when_some(operation_output_bar, |el, bar| el.child(bar))
             // In-progress banner: merge, rebase, cherry-pick, revert, patch
             // application or bisect.
             .when(!repo_state.is_clean(), |el| {
@@ -1749,6 +1764,9 @@ impl Render for Workspace {
             })
             // Status bar
             .child(status_bar)
+            // A finished operation is reported in the corner rather than in
+            // the column, so nothing above the graph changes height.
+            .when_some(operation_output_cards, |el, cards| el.child(cards))
             .child(self.toast_layer.clone())
             // Command palette overlay (rendered last to be on top)
             .child(self.overlays.command_palette.clone())
@@ -1768,6 +1786,8 @@ impl Render for Workspace {
             // Repo opener overlay
             .child(self.overlays.repo_opener.clone())
             .child(self.dialogs.repo_clone_dialog.clone())
+            // Git identity dialog, opened from the title bar
+            .child(self.dialogs.identity_dialog.clone())
             // Confirm dialog overlay
             .child(self.dialogs.confirm_dialog.clone())
             // Create PR dialog overlay

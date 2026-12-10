@@ -55,6 +55,8 @@ pub struct TitleBar {
     has_changes: bool,
     head_detached: bool,
     repo_state_label: Option<SharedString>,
+    /// The name and email commits are authored as; `None` on the home screen.
+    identity: Option<(Option<SharedString>, Option<SharedString>)>,
     on_workspace_click: Option<ClickHandler>,
     on_repo_click: Option<ClickHandler>,
     on_branch_click: Option<ClickHandler>,
@@ -62,6 +64,7 @@ pub struct TitleBar {
     on_open_repo_click: Option<ClickHandler>,
     on_commands_click: Option<ClickHandler>,
     on_help_click: Option<ClickHandler>,
+    on_identity_click: Option<ClickHandler>,
     panel_toggles: Option<(PanelToggles, ClickHandler, ClickHandler)>,
     /// Shown in place of the repository and branch by a window that is not
     /// the workspace (the settings window).
@@ -88,6 +91,7 @@ impl TitleBar {
             has_changes: false,
             head_detached: false,
             repo_state_label: None,
+            identity: None,
             on_workspace_click: None,
             on_repo_click: None,
             on_branch_click: None,
@@ -95,6 +99,7 @@ impl TitleBar {
             on_open_repo_click: None,
             on_commands_click: None,
             on_help_click: None,
+            on_identity_click: None,
             panel_toggles: None,
             window_title: None,
             hints: true,
@@ -193,6 +198,18 @@ impl TitleBar {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_branch_click = Some(Box::new(handler));
+        self
+    }
+
+    /// The name and email git commits as, and what clicking that label does.
+    pub fn identity(
+        mut self,
+        name: Option<SharedString>,
+        email: Option<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.identity = Some((name, email));
+        self.on_identity_click = Some(Box::new(on_click));
         self
     }
 
@@ -418,6 +435,59 @@ impl TitleBar {
         pill
     }
 
+    /// The git identity commits are authored as, on the right of the title
+    /// bar. Clicking it opens the dialog that changes it.
+    fn render_identity_button(
+        name: Option<SharedString>,
+        email: Option<SharedString>,
+        on_click: Option<ClickHandler>,
+        colors: &rgitui_theme::ThemeColors,
+    ) -> gpui::Stateful<gpui::Div> {
+        let hover_bg = colors.ghost_element_hover;
+        let active_bg = colors.ghost_element_active;
+        let (text, tooltip): (SharedString, SharedString) =
+            match crate::commit_panel::identity_label(name.as_deref(), email.as_deref()) {
+                Some(label) => {
+                    let tooltip = t!("title_bar.identity.tooltip", identity = label.as_str());
+                    (label.into(), tooltip)
+                }
+                None => (
+                    t!("title_bar.identity.unset"),
+                    t!("title_bar.identity.set_tooltip"),
+                ),
+            };
+
+        let mut button = div()
+            .id("title-identity")
+            .h_flex()
+            .h(rgitui_theme::rems_from_px(22.))
+            .px(px(6.))
+            .gap(px(4.))
+            .min_w_0()
+            .max_w(rgitui_theme::rems_from_px(320.))
+            .rounded_medium()
+            .tooltip(Tooltip::text(tooltip))
+            .child(
+                Icon::new(IconName::User)
+                    .size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .child(
+                Label::new(text)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .truncate(),
+            );
+        if let Some(handler) = on_click {
+            button = button
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .active(move |s| s.bg(active_bg))
+                .on_click(handler);
+        }
+        button
+    }
+
     /// The minimise, maximise and close buttons of a Windows caption.
     ///
     /// They carry no click handlers: each is registered as the matching caption
@@ -627,6 +697,15 @@ impl RenderOnce for TitleBar {
         }
 
         bar = bar.child(identity).child(div().flex_1().min_w(px(16.)));
+
+        if let Some((name, email)) = self.identity {
+            bar = bar.child(claim_presses(Self::render_identity_button(
+                name,
+                email,
+                self.on_identity_click,
+                &colors,
+            )));
+        }
 
         let mut controls = div().h_flex().flex_shrink_0().gap(px(2.)).pr(px(8.));
         if let Some(on_home) = self.on_home_click {

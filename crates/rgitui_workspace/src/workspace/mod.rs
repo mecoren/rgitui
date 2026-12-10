@@ -445,16 +445,20 @@ pub(super) struct ActiveOperation {
     pub started_at: Instant,
 }
 
-/// Stores the result of a completed git operation for display in the output bar.
+/// One finished git operation's report, drawn as a card in the window's
+/// top-right corner.
 pub(super) struct OperationOutput {
-    pub operation: Message,
+    /// Unique within the workspace; keys the card's elements and its timer.
+    pub id: u64,
+    /// What the operation did, in the words the toast used to report it.
+    pub summary: Message,
     pub output: Message,
     pub is_error: bool,
-    pub timestamp: Instant,
-    pub expanded: bool,
 }
 
-pub(super) const OPERATION_OUTPUT_AUTO_HIDE_SECS: u64 = 10;
+/// How long a successful operation's corner card stays before it hides
+/// itself: long enough to notice, read, and open its output.
+pub(super) const OPERATION_OUTPUT_AUTO_HIDE_SECS: u64 = 30;
 
 /// A pending "new release available" banner shown above the status bar.
 #[derive(Debug, Clone)]
@@ -570,6 +574,7 @@ impl Workspace {
         let stash_branch_dialog = cx.new(crate::StashBranchDialog::new);
         let create_pr_dialog = cx.new(crate::CreatePrDialog::new);
         let repo_clone_dialog = cx.new(crate::RepoCloneDialog::new);
+        let identity_dialog = cx.new(crate::IdentityDialog::new);
         let repo_opener = cx.new(crate::RepoOpener::new);
         let shortcuts_help = cx.new(crate::ShortcutsHelp::new);
         let workspace_switcher = cx.new(crate::WorkspaceSwitcher::new);
@@ -598,6 +603,7 @@ impl Workspace {
         events::subscribe_create_pr_dialog(cx, &create_pr_dialog);
         events::subscribe_repo_opener(cx, &repo_opener);
         events::subscribe_repo_clone_dialog(cx, &repo_clone_dialog);
+        events::subscribe_identity_dialog(cx, &identity_dialog);
         events::subscribe_shortcuts_help(cx, &shortcuts_help);
 
         // Restore layout dimensions from saved settings
@@ -638,6 +644,7 @@ impl Workspace {
                 stash_branch_dialog,
                 create_pr_dialog,
                 repo_clone_dialog,
+                identity_dialog,
                 workspace_dialog,
             },
             overlays: OverlayState {
@@ -655,7 +662,8 @@ impl Workspace {
                 last_failed_git_operation: None,
                 auth_retry: None,
                 active_operations: Vec::new(),
-                last_operation_output: None,
+                operation_outputs: Vec::new(),
+                next_operation_output_id: 0,
                 ai_target: None,
             },
             focus: FocusState {

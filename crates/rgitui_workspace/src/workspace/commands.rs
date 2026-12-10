@@ -1603,6 +1603,25 @@ impl Workspace {
         .detach();
     }
 
+    /// Opens the dialog that edits the identity this repository commits as.
+    pub(super) fn open_identity_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let (name, email, global_name, global_email) = {
+            let project = tab.project.read(cx);
+            (
+                project.current_user_name().map(String::from),
+                project.current_user_email().map(String::from),
+                project.global_user_name().map(String::from),
+                project.global_user_email().map(String::from),
+            )
+        };
+        self.dialogs.identity_dialog.update(cx, |dialog, cx| {
+            dialog.show_visible(name, email, global_name, global_email, cx);
+        });
+    }
+
     /// Opens the ref picker on the active repository's branches and tags.
     pub(super) fn open_ref_picker(&mut self, mode: RefPickerMode, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active_tab) else {

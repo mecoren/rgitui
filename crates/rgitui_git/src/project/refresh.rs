@@ -468,6 +468,10 @@ struct RefsSnapshot {
     default_branch: Option<String>,
     current_user_name: Option<String>,
     current_user_email: Option<String>,
+    /// The global config's `user.name` / `user.email`: what a repository with
+    /// no override inherits.
+    global_user_name: Option<String>,
+    global_user_email: Option<String>,
 }
 
 impl RefreshCaches {
@@ -1390,6 +1394,8 @@ impl RefreshRequest {
             default_branch: refs.default_branch.clone(),
             current_user_name: refs.current_user_name.clone(),
             current_user_email: refs.current_user_email.clone(),
+            global_user_name: refs.global_user_name.clone(),
+            global_user_email: refs.global_user_email.clone(),
             covered,
         })
     }
@@ -1418,6 +1424,20 @@ fn read_refs(
                 cfg.get_string("user.name").ok(),
                 cfg.get_string("user.email").ok(),
             )
+        })
+        .unwrap_or((None, None));
+    // The global identity, which a repository with no override inherits. Read
+    // from the global config files rather than the merged repository config,
+    // so the commit panel can show what a cleared field falls back to.
+    let (global_user_name, global_user_email) = git2::Config::open_default()
+        .ok()
+        .map(|cfg| {
+            let value = |key: &str| {
+                cfg.get_string(key)
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            };
+            (value("user.name"), value("user.email"))
         })
         .unwrap_or((None, None));
 
@@ -1580,6 +1600,8 @@ fn read_refs(
         default_branch,
         current_user_name,
         current_user_email,
+        global_user_name,
+        global_user_email,
     })
 }
 

@@ -237,6 +237,10 @@ pub struct CommitPanel {
     /// The identity git will commit as, shown above the co-authors.
     user_name: Option<String>,
     user_email: Option<String>,
+    /// The global identity: what a cleared repository field falls back to, so
+    /// the author form shows it as the field's hint.
+    global_user_name: Option<String>,
+    global_user_email: Option<String>,
     /// The author row is open for editing the repository's git identity.
     editing_author: bool,
     author_name_editor: Entity<TextInput>,
@@ -356,6 +360,8 @@ impl CommitPanel {
             co_authors: Vec::new(),
             user_name: None,
             user_email: None,
+            global_user_name: None,
+            global_user_email: None,
             editing_author: false,
             author_name_editor,
             author_email_editor,
@@ -577,18 +583,50 @@ impl CommitPanel {
         self.sync_collapse(cx);
     }
 
-    /// Set the identity git will commit as, shown above the co-authors.
+    /// Set the identity git will commit as, shown above the co-authors, and
+    /// the global one a cleared field in its form inherits.
     pub fn set_user_identity(
         &mut self,
         name: Option<String>,
         email: Option<String>,
+        global_name: Option<String>,
+        global_email: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.user_name != name || self.user_email != email {
+        if self.user_name != name
+            || self.user_email != email
+            || self.global_user_name != global_name
+            || self.global_user_email != global_email
+        {
             self.user_name = name;
             self.user_email = email;
+            self.global_user_name = global_name;
+            self.global_user_email = global_email;
+            self.sync_author_placeholders(cx);
             cx.notify();
         }
+    }
+
+    /// The author form's hints: the global value a cleared field falls back
+    /// to, or the generic prompt when the global one is unset too.
+    fn sync_author_placeholders(&mut self, cx: &mut Context<Self>) {
+        let name = self
+            .global_user_name
+            .as_deref()
+            .map(|name| t!("commit.author.inherit_hint", value = name));
+        let email = self
+            .global_user_email
+            .as_deref()
+            .map(|email| t!("commit.author.inherit_hint", value = email));
+        self.author_name_editor.update(cx, |editor, _| match name {
+            Some(hint) => editor.set_placeholder(hint),
+            None => editor.set_placeholder_message(key!("commit.author.name.placeholder")),
+        });
+        self.author_email_editor
+            .update(cx, |editor, _| match email {
+                Some(hint) => editor.set_placeholder(hint),
+                None => editor.set_placeholder_message(key!("commit.author.email.placeholder")),
+            });
     }
 
     pub fn is_ai_generating(&self) -> bool {
@@ -610,33 +648,39 @@ impl CommitPanel {
         cx.notify();
     }
 
-    fn author_form_complete(&self, cx: &Context<Self>) -> bool {
-        trimmed_identity(
-            self.author_name_editor.read(cx).text(),
-            self.author_email_editor.read(cx).text(),
-        )
-        .is_some()
-    }
-
     fn cancel_editing_author(&mut self, cx: &mut Context<Self>) {
         self.editing_author = false;
         cx.notify();
     }
 
+    /// Fill the form with the global identity, so it can be pinned for this
+    /// repository or edited from there.
+    fn use_global_author(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.global_user_name.clone().unwrap_or_default();
+        let email = self.global_user_email.clone().unwrap_or_default();
+        self.author_name_editor
+            .update(cx, |e: &mut TextInput, cx| e.set_text(name, cx));
+        self.author_email_editor
+            .update(cx, |e: &mut TextInput, cx| e.set_text(email, cx));
+        self.author_name_editor
+            .update(cx, |e: &mut TextInput, cx| e.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Save what the form holds. An empty field removes the repository's own
+    /// value, so the global one is inherited again.
     fn save_author_edit(&mut self, cx: &mut Context<Self>) {
-        let Some((name, email)) = trimmed_identity(
-            self.author_name_editor.read(cx).text(),
-            self.author_email_editor.read(cx).text(),
-        ) else {
-            return;
-        };
+        let name = self.author_name_editor.read(cx).text().trim().to_string();
+        let email = self.author_email_editor.read(cx).text().trim().to_string();
         cx.emit(CommitPanelEvent::SetRepositoryIdentity { name, email });
     }
 
-    /// The workspace wrote the repository identity: show it and close the form.
+    /// The workspace wrote the repository identity: show what git will commit
+    /// as and close the form. A field that was cleared falls back to the
+    /// global value, exactly as git does.
     pub fn finish_editing_author(&mut self, name: String, email: String, cx: &mut Context<Self>) {
-        self.user_name = Some(name);
-        self.user_email = Some(email);
+        self.user_name = non_blank(name).or_else(|| self.global_user_name.clone());
+        self.user_email = non_blank(email).or_else(|| self.global_user_email.clone());
         self.editing_author = false;
         cx.notify();
     }
@@ -1732,17 +1776,16 @@ impl Render for CommitPanel {
     }
 }
 
-/// The trimmed name and email an author edit supplies, when both are set. An
-/// empty field would write `user.name = ""`, which git accepts but no commit
-/// can use.
-fn trimmed_identity(name: &str, email: &str) -> Option<(String, String)> {
-    let (name, email) = (name.trim(), email.trim());
-    (!name.is_empty() && !email.is_empty()).then(|| (name.to_string(), email.to_string()))
+/// `value` trimmed, or `None` when it is blank. A blank repository value means
+/// "inherit the global one", which is what git does with an unset key.
+fn non_blank(value: String) -> Option<String> {
+    let value = value.trim().to_string();
+    (!value.is_empty()).then_some(value)
 }
 
 /// `Name <email>` for the identity git will commit as, when git config sets
 /// at least one of them.
-fn identity_label(name: Option<&str>, email: Option<&str>) -> Option<String> {
+pub(crate) fn identity_label(name: Option<&str>, email: Option<&str>) -> Option<String> {
     match (name, email) {
         (Some(name), Some(email)) => Some(format!("{name} <{email}>")),
         (Some(name), None) => Some(name.to_string()),
@@ -1794,6 +1837,17 @@ impl CommitPanel {
                     .gap_2()
                     .justify_end()
                     .child(
+                        Button::new("use-global-author-btn", t!("commit.author.use_global"))
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Subtle)
+                            .disabled(
+                                self.global_user_name.is_none() && self.global_user_email.is_none(),
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.use_global_author(window, cx);
+                            })),
+                    )
+                    .child(
                         Button::new("cancel-author-btn", t!("common.cancel"))
                             .size(ButtonSize::Compact)
                             .style(ButtonStyle::Subtle)
@@ -1801,11 +1855,13 @@ impl CommitPanel {
                                 this.cancel_editing_author(cx);
                             })),
                     )
+                    // Saving an empty field is how a repository goes back to
+                    // inheriting the global identity, so this is never
+                    // disabled by what the fields hold.
                     .child(
                         Button::new("save-author-btn", t!("commit.author.save"))
                             .size(ButtonSize::Compact)
                             .style(ButtonStyle::Filled)
-                            .disabled(!self.author_form_complete(cx))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.save_author_edit(cx);
                             })),
@@ -1823,12 +1879,17 @@ impl CommitPanel {
 
         // Who the commit will be authored as, directly above the co-authors
         // that can be added to it. Only its edit button opens the repository's
-        // own git identity; the name and email themselves stay read-only.
+        // own git identity; the name and email themselves stay read-only. The
+        // row stays even with no identity at all, or the form that clears it
+        // could not be opened again.
         if self.editing_author {
             section = section.child(self.render_author_form(cx));
-        } else if let Some(identity) =
-            identity_label(self.user_name.as_deref(), self.user_email.as_deref())
-        {
+        } else {
+            let (identity, color) =
+                match identity_label(self.user_name.as_deref(), self.user_email.as_deref()) {
+                    Some(identity) => (identity, Color::Default),
+                    None => (t!("commit.author.unset").to_string(), Color::Muted),
+                };
             section = section.child(
                 div()
                     .h_flex()
@@ -1846,10 +1907,12 @@ impl CommitPanel {
                             .color(Color::Muted),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new(identity).size(LabelSize::XSmall).truncate()),
+                        div().flex_1().min_w_0().child(
+                            Label::new(identity)
+                                .size(LabelSize::XSmall)
+                                .color(color)
+                                .truncate(),
+                        ),
                     )
                     .child(
                         IconButton::new("edit-repository-author", IconName::Edit)
@@ -2016,13 +2079,10 @@ mod tests {
     }
 
     #[test]
-    fn an_author_edit_needs_both_a_name_and_an_email() {
-        assert_eq!(
-            trimmed_identity(" wait ", " me@example.com "),
-            Some(("wait".to_string(), "me@example.com".to_string()))
-        );
-        assert_eq!(trimmed_identity("wait", "   "), None);
-        assert_eq!(trimmed_identity("", "me@example.com"), None);
+    fn a_blank_field_means_inherit_the_global_value() {
+        assert_eq!(non_blank(" wait ".to_string()), Some("wait".to_string()));
+        assert_eq!(non_blank("   ".to_string()), None);
+        assert_eq!(non_blank(String::new()), None);
     }
 
     #[test]

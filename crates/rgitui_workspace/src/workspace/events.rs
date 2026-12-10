@@ -21,17 +21,17 @@ use crate::{
     BranchDialogEvent, CommandPalette, CommandPaletteEvent, CommitPanel, CommitPanelEvent,
     ConfirmAction, ConfirmDialog, ConfirmDialogEvent, CreatePrDialog, CreatePrDialogEvent,
     DetailPanel, DetailPanelEvent, FileHistoryView, FileHistoryViewEvent, GlobalSearchView,
-    GlobalSearchViewEvent, InteractiveRebase, InteractiveRebaseEvent, ReflogView, ReflogViewEvent,
-    RenameDialog, RenameDialogEvent, RepoCloneDialog, RepoCloneEvent, RepoOpener, RepoOpenerEvent,
-    ShortcutsHelp, ShortcutsHelpEvent, Sidebar, SidebarEvent, StashBranchDialog,
-    StashBranchDialogEvent, StashSaveDialog, StashSaveDialogEvent, SubmoduleView,
-    SubmoduleViewEvent, TagDialog, TagDialogEvent, ToastKind, Toolbar, ToolbarEvent,
-    WorktreeDialog, WorktreeDialogEvent,
+    GlobalSearchViewEvent, IdentityDialog, IdentityDialogEvent, InteractiveRebase,
+    InteractiveRebaseEvent, ReflogView, ReflogViewEvent, RenameDialog, RenameDialogEvent,
+    RepoCloneDialog, RepoCloneEvent, RepoOpener, RepoOpenerEvent, ShortcutsHelp,
+    ShortcutsHelpEvent, Sidebar, SidebarEvent, StashBranchDialog, StashBranchDialogEvent,
+    StashSaveDialog, StashSaveDialogEvent, SubmoduleView, SubmoduleViewEvent, TagDialog,
+    TagDialogEvent, ToastKind, Toolbar, ToolbarEvent, WorktreeDialog, WorktreeDialogEvent,
 };
 
 use super::{
-    ActiveOperation, AiGenerationTarget, BottomPanelMode, OperationOutput, UndoAction,
-    ViewCacheKey, ViewCaches, Workspace,
+    ActiveOperation, AiGenerationTarget, BottomPanelMode, UndoAction, ViewCacheKey, ViewCaches,
+    Workspace,
 };
 
 pub(super) fn build_worktree_graph_infos(
@@ -181,18 +181,20 @@ pub(super) fn update_commit_panel_for_active_worktree(
     let Some(tab) = workspace.tabs.get(workspace.active_tab) else {
         return;
     };
-    let (staged_count, user_name, user_email) = {
+    let (staged_count, user_name, user_email, global_name, global_email) = {
         let proj = tab.project.read(cx);
         let (status, _) = active_worktree_status(tab, proj);
         (
             status.staged.len(),
             proj.current_user_name().map(String::from),
             proj.current_user_email().map(String::from),
+            proj.global_user_name().map(String::from),
+            proj.global_user_email().map(String::from),
         )
     };
     tab.commit_panel.update(cx, |commit_panel, cx| {
         commit_panel.set_staged_count(staged_count, cx);
-        commit_panel.set_user_identity(user_name, user_email, cx);
+        commit_panel.set_user_identity(user_name, user_email, global_name, global_email, cx);
     });
 }
 
@@ -1459,22 +1461,26 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                         {
                             this.operations.last_failed_git_operation = None;
                         }
-                        if let Some(details) = update
+                        // The card in the corner reports the outcome and its
+                        // output; a toast would say the same thing a second
+                        // time, at the other end of the window.
+                        let reported = if let Some(details) = update
                             .details
                             .as_ref()
                             .filter(|details| announce && !details.translated().is_empty())
                         {
-                            let now = Instant::now();
-                            this.operations.last_operation_output = Some(OperationOutput {
-                                operation: update.kind.name(),
-                                output: details.clone(),
-                                is_error: false,
-                                timestamp: now,
-                                expanded: false,
-                            });
-                            this.schedule_operation_output_auto_hide(now, cx);
-                        }
-                        if announce {
+                            let id = this.push_operation_output(
+                                update.summary.clone(),
+                                details.clone(),
+                                false,
+                                cx,
+                            );
+                            this.schedule_operation_output_auto_hide(id, cx);
+                            true
+                        } else {
+                            false
+                        };
+                        if announce && !reported {
                             this.show_toast(update.summary.translated(), ToastKind::Success, cx);
                         }
                     }
@@ -1495,14 +1501,15 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                             this.set_status_message(failure.clone(), cx);
                             let error_output =
                                 update.details.clone().unwrap_or_else(|| failure.clone());
-                            this.operations.last_operation_output = Some(OperationOutput {
-                                operation: update.kind.name(),
-                                output: error_output,
-                                is_error: true,
-                                timestamp: Instant::now(),
-                                expanded: true,
-                            });
-                            this.show_toast(failure.translated(), ToastKind::Error, cx);
+                            // The corner card reports it, next to the banner
+                            // that offers the retry; a toast as well would say
+                            // the same thing a third time.
+                            this.push_operation_output(
+                                update.summary.clone(),
+                                error_output,
+                                true,
+                                cx,
+                            );
                         }
                     }
                     // Stopped on request: said plainly, with no failure banner
@@ -4091,6 +4098,60 @@ pub(super) fn subscribe_repo_clone_dialog(
                 .detach();
             }
             RepoCloneEvent::Dismissed => {}
+        },
+    )
+    .detach();
+}
+
+pub(super) fn subscribe_identity_dialog(
+    cx: &mut Context<Workspace>,
+    identity_dialog: &Entity<IdentityDialog>,
+) {
+    cx.subscribe(
+        identity_dialog,
+        |this, _dialog, event: &IdentityDialogEvent, cx| match event {
+            IdentityDialogEvent::Save { name, email } => {
+                let Some(tab) = this.tabs.get(this.active_tab) else {
+                    return;
+                };
+                let repo_path = tab.project.read(cx).repo_path().to_path_buf();
+                let project = tab.project.clone();
+                let panel = tab.commit_panel.clone();
+                let name = name.clone();
+                let email = email.clone();
+                cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+                    let write_name = name.clone();
+                    let write_email = email.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            rgitui_git::write_repository_identity(
+                                &repo_path,
+                                Some((write_name.as_str(), write_email.as_str())),
+                            )
+                        })
+                        .await;
+                    this.update(cx, |this, cx| match result {
+                        Ok(()) => {
+                            // Show the new author at once, rather than after
+                            // the watcher's next pass over `.git/config`.
+                            panel.update(cx, |panel, cx| {
+                                panel.finish_editing_author(name.clone(), email.clone(), cx)
+                            });
+                            project.update(cx, |project, cx| project.refresh(cx).detach());
+                            this.show_toast(
+                                rgitui_i18n::t!("settings.accounts.identity.saved"),
+                                ToastKind::Success,
+                                cx,
+                            );
+                        }
+                        Err(error) => this.show_toast(error.to_string(), ToastKind::Error, cx),
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            IdentityDialogEvent::Dismissed => {}
         },
     )
     .detach();

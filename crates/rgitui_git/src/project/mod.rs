@@ -354,6 +354,10 @@ pub struct RefreshData {
     /// are shown in the commit panel.
     pub current_user_name: Option<String>,
     pub current_user_email: Option<String>,
+    /// The global config's `user.name` / `user.email`: what a repository with
+    /// no override of its own inherits.
+    pub global_user_name: Option<String>,
+    pub global_user_email: Option<String>,
     /// The changes this refresh took responsibility for. A result that is
     /// thrown away as stale hands them back, so the next refresh reads them.
     covered: refresh::Dirty,
@@ -423,6 +427,11 @@ pub struct GitProject {
     /// are shown in the commit panel.
     current_user_name: Option<String>,
     current_user_email: Option<String>,
+    /// The global config's identity, which a repository with no override of
+    /// its own inherits. The commit panel shows it as the hint a cleared field
+    /// falls back to.
+    global_user_name: Option<String>,
+    global_user_email: Option<String>,
     /// Author filter for "My Commits" — when set, only commits by this author are loaded.
     commit_author_filter: Option<String>,
     /// Maximum number of commits to load (configurable via settings).
@@ -504,6 +513,8 @@ impl GitProject {
             worktree_divergence: std::collections::HashMap::new(),
             current_user_name: None,
             current_user_email: None,
+            global_user_name: None,
+            global_user_email: None,
             commit_author_filter: None,
             commit_limit: 1000,
             refresh_caches: Arc::default(),
@@ -1153,6 +1164,8 @@ impl GitProject {
         self.default_branch = data.default_branch;
         self.current_user_name = data.current_user_name;
         self.current_user_email = data.current_user_email;
+        self.global_user_name = data.global_user_name;
+        self.global_user_email = data.global_user_email;
         // Reset offset — the full refresh replaces all commits.
         self.commit_offset = self.recent_commits.len();
         // Advance the refresh generation so an in-flight watcher snapshot that
@@ -1238,6 +1251,16 @@ impl GitProject {
     /// The current Git user email, used for "My Branches" / "My Commits" filtering.
     pub fn current_user_email(&self) -> Option<&str> {
         self.current_user_email.as_deref()
+    }
+
+    /// The global Git user name, which a repository with no override inherits.
+    pub fn global_user_name(&self) -> Option<&str> {
+        self.global_user_name.as_deref()
+    }
+
+    /// The global Git user email, which a repository with no override inherits.
+    pub fn global_user_email(&self) -> Option<&str> {
+        self.global_user_email.as_deref()
     }
 
     /// Set the author filter for "My Commits" mode. When `Some(email)`,

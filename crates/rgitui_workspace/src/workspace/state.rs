@@ -106,6 +106,7 @@ pub(crate) struct DialogState {
     pub stash_branch_dialog: Entity<StashBranchDialog>,
     pub create_pr_dialog: Entity<CreatePrDialog>,
     pub repo_clone_dialog: Entity<RepoCloneDialog>,
+    pub identity_dialog: Entity<crate::IdentityDialog>,
     pub workspace_dialog: Entity<crate::WorkspaceDialog>,
 }
 
@@ -141,7 +142,12 @@ pub(crate) struct OperationState {
     /// to sign in; it is retried once an account for that host connects.
     pub auth_retry: Option<GitOperationUpdate>,
     pub active_operations: Vec<ActiveOperation>,
-    pub last_operation_output: Option<OperationOutput>,
+    /// Reports of finished operations, oldest first, drawn as a stack of cards
+    /// in the window's top-right corner.
+    pub operation_outputs: Vec<OperationOutput>,
+    /// The id the next finished operation's report gets. Ids key each card's
+    /// elements and its auto-hide timer.
+    pub next_operation_output_id: u64,
     /// The panel the in-flight AI generation writes to. The generator refuses
     /// to start a second generation while one is running, so one slot is all
     /// there can ever be.
