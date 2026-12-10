@@ -67,6 +67,13 @@ pub enum CommitPanelEvent {
     /// Nothing is configured for AI yet, and the user asked to fix that.
     OpenAiSettings,
     CollapsedChanged,
+    /// The author row was edited: write this repository's `user.name` and
+    /// `user.email` to its own git config. The panel has no repository path,
+    /// so the workspace performs the write off the UI thread.
+    SetRepositoryIdentity {
+        name: String,
+        email: String,
+    },
     /// Amend was switched on with nothing written yet: the workspace answers
     /// with [`CommitPanel::prefill_amend_message`], since only it knows which
     /// commit HEAD is in the worktree being committed to.
@@ -230,6 +237,10 @@ pub struct CommitPanel {
     /// The identity git will commit as, shown above the co-authors.
     user_name: Option<String>,
     user_email: Option<String>,
+    /// The author row is open for editing the repository's git identity.
+    editing_author: bool,
+    author_name_editor: Entity<TextInput>,
+    author_email_editor: Entity<TextInput>,
     adding_co_author: bool,
     new_author_name: Entity<TextInput>,
     new_author_email: Entity<TextInput>,
@@ -291,6 +302,16 @@ impl CommitPanel {
             ti.set_placeholder_message(key!("commit.co_author_email.placeholder"));
             ti
         });
+        let author_name_editor = cx.new(|cx| {
+            let mut ti = TextInput::new(cx);
+            ti.set_placeholder_message(key!("commit.author.name.placeholder"));
+            ti
+        });
+        let author_email_editor = cx.new(|cx| {
+            let mut ti = TextInput::new(cx);
+            ti.set_placeholder_message(key!("commit.author.email.placeholder"));
+            ti
+        });
 
         // Enter in either co-author field adds the co-author, as the button
         // beside them does.
@@ -298,6 +319,16 @@ impl CommitPanel {
             cx.subscribe(input, |this: &mut Self, _, event: &TextInputEvent, cx| {
                 if let TextInputEvent::Submit = event {
                     this.confirm_add_co_author(cx);
+                }
+            })
+            .detach();
+        }
+        // Enter in either author field saves the repository identity, as the
+        // Save button beside them does.
+        for input in [&author_name_editor, &author_email_editor] {
+            cx.subscribe(input, |this: &mut Self, _, event: &TextInputEvent, cx| {
+                if let TextInputEvent::Submit = event {
+                    this.save_author_edit(cx);
                 }
             })
             .detach();
@@ -325,6 +356,9 @@ impl CommitPanel {
             co_authors: Vec::new(),
             user_name: None,
             user_email: None,
+            editing_author: false,
+            author_name_editor,
+            author_email_editor,
             adding_co_author: false,
             new_author_name,
             new_author_email,
@@ -559,6 +593,52 @@ impl CommitPanel {
 
     pub fn is_ai_generating(&self) -> bool {
         matches!(self.ai_state, AiState::Generating { .. })
+    }
+
+    /// Open the author row for editing the repository's own git identity.
+    fn start_editing_author(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.user_name.clone().unwrap_or_default();
+        let email = self.user_email.clone().unwrap_or_default();
+        self.author_name_editor
+            .update(cx, |e: &mut TextInput, cx| e.set_text(name, cx));
+        self.author_email_editor
+            .update(cx, |e: &mut TextInput, cx| e.set_text(email, cx));
+        self.editing_author = true;
+        // The form opened to be typed into.
+        self.author_name_editor
+            .update(cx, |e: &mut TextInput, cx| e.focus(window, cx));
+        cx.notify();
+    }
+
+    fn author_form_complete(&self, cx: &Context<Self>) -> bool {
+        trimmed_identity(
+            self.author_name_editor.read(cx).text(),
+            self.author_email_editor.read(cx).text(),
+        )
+        .is_some()
+    }
+
+    fn cancel_editing_author(&mut self, cx: &mut Context<Self>) {
+        self.editing_author = false;
+        cx.notify();
+    }
+
+    fn save_author_edit(&mut self, cx: &mut Context<Self>) {
+        let Some((name, email)) = trimmed_identity(
+            self.author_name_editor.read(cx).text(),
+            self.author_email_editor.read(cx).text(),
+        ) else {
+            return;
+        };
+        cx.emit(CommitPanelEvent::SetRepositoryIdentity { name, email });
+    }
+
+    /// The workspace wrote the repository identity: show it and close the form.
+    pub fn finish_editing_author(&mut self, name: String, email: String, cx: &mut Context<Self>) {
+        self.user_name = Some(name);
+        self.user_email = Some(email);
+        self.editing_author = false;
+        cx.notify();
     }
 
     /// A generation has started for this panel.
@@ -1652,6 +1732,14 @@ impl Render for CommitPanel {
     }
 }
 
+/// The trimmed name and email an author edit supplies, when both are set. An
+/// empty field would write `user.name = ""`, which git accepts but no commit
+/// can use.
+fn trimmed_identity(name: &str, email: &str) -> Option<(String, String)> {
+    let (name, email) = (name.trim(), email.trim());
+    (!name.is_empty() && !email.is_empty()).then(|| (name.to_string(), email.to_string()))
+}
+
 /// `Name <email>` for the identity git will commit as, when git config sets
 /// at least one of them.
 fn identity_label(name: Option<&str>, email: Option<&str>) -> Option<String> {
@@ -1664,6 +1752,68 @@ fn identity_label(name: Option<&str>, email: Option<&str>) -> Option<String> {
 }
 
 impl CommitPanel {
+    /// The author row while it is being edited: the name and email written to
+    /// the repository's own git config, not a one-off author for this commit.
+    fn render_author_form(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let colors = cx.colors().clone();
+        div()
+            .v_flex()
+            .gap_2()
+            .p_2()
+            .rounded_medium()
+            .border_1()
+            .border_color(colors.border_variant)
+            .child(
+                div()
+                    .h_flex()
+                    .gap_1p5()
+                    .min_w_0()
+                    .child(
+                        Icon::new(IconName::User)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        Label::new(t!("commit.author"))
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Label::new(t!("commit.author.edit.scope"))
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+            )
+            .child(self.author_name_editor.clone())
+            .child(self.author_email_editor.clone())
+            .child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("cancel-author-btn", t!("common.cancel"))
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.cancel_editing_author(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("save-author-btn", t!("commit.author.save"))
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Filled)
+                            .disabled(!self.author_form_complete(cx))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.save_author_edit(cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// The co-authors section: the author git commits as, its header with an
     /// Add button, one row per co-author, and the inline form while one is
     /// being added.
@@ -1672,8 +1822,11 @@ impl CommitPanel {
         let mut section = div().v_flex().gap_1().w_full().flex_shrink_0();
 
         // Who the commit will be authored as, directly above the co-authors
-        // that can be added to it.
-        if let Some(identity) =
+        // that can be added to it. Only its edit button opens the repository's
+        // own git identity; the name and email themselves stay read-only.
+        if self.editing_author {
+            section = section.child(self.render_author_form(cx));
+        } else if let Some(identity) =
             identity_label(self.user_name.as_deref(), self.user_email.as_deref())
         {
             section = section.child(
@@ -1681,6 +1834,7 @@ impl CommitPanel {
                     .h_flex()
                     .gap_1p5()
                     .min_w_0()
+                    .w_full()
                     .child(
                         Icon::new(IconName::User)
                             .size(IconSize::XSmall)
@@ -1696,6 +1850,15 @@ impl CommitPanel {
                             .flex_1()
                             .min_w_0()
                             .child(Label::new(identity).size(LabelSize::XSmall).truncate()),
+                    )
+                    .child(
+                        IconButton::new("edit-repository-author", IconName::Edit)
+                            .size(ButtonSize::Compact)
+                            .color(Color::Muted)
+                            .tooltip(t!("commit.author.edit.tooltip"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.start_editing_author(window, cx);
+                            })),
                     ),
             );
         }
@@ -1715,11 +1878,10 @@ impl CommitPanel {
                 // ever means "add".
                 .when(!self.adding_co_author, |el| {
                     el.child(
-                        Button::new("add-co-author-btn", t!("commit.co_author.add"))
-                            .icon(IconName::Plus)
+                        IconButton::new("add-co-author-btn", IconName::Plus)
                             .size(ButtonSize::Compact)
-                            .style(ButtonStyle::Subtle)
                             .color(Color::Muted)
+                            .tooltip(t!("commit.co_author.add"))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.start_adding_co_author(window, cx);
                             })),
@@ -1851,6 +2013,16 @@ mod tests {
             Some("mecoren@qq.com".to_string())
         );
         assert_eq!(identity_label(None, None), None);
+    }
+
+    #[test]
+    fn an_author_edit_needs_both_a_name_and_an_email() {
+        assert_eq!(
+            trimmed_identity(" wait ", " me@example.com "),
+            Some(("wait".to_string(), "me@example.com".to_string()))
+        );
+        assert_eq!(trimmed_identity("wait", "   "), None);
+        assert_eq!(trimmed_identity("", "me@example.com"), None);
     }
 
     #[test]

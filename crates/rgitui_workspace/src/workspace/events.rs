@@ -3480,6 +3480,44 @@ pub(super) fn subscribe_commit_panel(
             CommitPanelEvent::OpenAiSettings => {
                 this.open_ai_settings(cx);
             }
+            CommitPanelEvent::SetRepositoryIdentity { name, email } => {
+                let repo_path = project.read(cx).repo_path().to_path_buf();
+                let name = name.clone();
+                let email = email.clone();
+                let panel = commit_panel_ref.downgrade();
+                cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+                    let write_name = name.clone();
+                    let write_email = email.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            rgitui_git::write_repository_identity(
+                                &repo_path,
+                                Some((write_name.as_str(), write_email.as_str())),
+                            )
+                        })
+                        .await;
+                    this.update(cx, |this, cx| match result {
+                        Ok(()) => {
+                            panel
+                                .update(cx, |panel, cx| {
+                                    panel.finish_editing_author(name, email, cx)
+                                })
+                                .ok();
+                            this.show_toast(
+                                rgitui_i18n::t!("settings.accounts.identity.saved"),
+                                ToastKind::Success,
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            this.show_toast(error.to_string(), ToastKind::Error, cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
             CommitPanelEvent::CollapsedChanged => cx.notify(),
         }
     })
