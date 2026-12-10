@@ -6,6 +6,7 @@ use gpui::{AsyncApp, Context, Task, WeakEntity};
 use rgitui_i18n::{msg, msgp, Message};
 use std::path::Path;
 
+use crate::progress::NetworkProgress;
 use crate::types::*;
 
 use super::argsafe::{validate_branch_name, validate_remote_name};
@@ -133,6 +134,7 @@ fn run_pull(
     remote_name: &str,
     branch_name: &str,
     local_changes: PullLocalChanges,
+    progress: &NetworkProgress,
 ) -> Result<PullReport, PullFailure> {
     validate_remote_name(remote_name)?;
     validate_branch_name(branch_name)?;
@@ -158,7 +160,7 @@ fn run_pull(
     args.push(remote_name);
     args.push(branch_name);
 
-    match run_git_network_command(worktree_path, &args) {
+    match run_git_network_command(worktree_path, &args, Some(progress)) {
         Ok(output) => {
             let up_to_date = output
                 .as_deref()
@@ -309,14 +311,17 @@ impl GitProject {
         let task_remote_name = remote_name.clone();
         let task_worktree_path = worktree_path.to_path_buf();
         let refresh = self.operation_refresh(worktree_path);
-        let operation_id = self.begin_operation(
+        let progress = NetworkProgress::new();
+        let task_progress = progress.clone();
+        let operation_id = self.begin_network_operation(
             GitOperationKind::Fetch,
             msg!("git.fetch.running", remote = &remote_name),
             Some(remote_name.clone()),
             self.head_branch_at(worktree_path),
+            worktree_path,
+            progress,
             cx,
         );
-        self.note_operation_worktree(operation_id, worktree_path);
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result: anyhow::Result<(Option<String>, RefreshData)> = cx
                 .background_executor()
@@ -325,6 +330,7 @@ impl GitProject {
                     let details = run_git_network_command(
                         &task_worktree_path,
                         &["fetch", "--prune", &task_remote_name],
+                        Some(&task_progress),
                     )?;
                     let data = refresh.gather()?;
                     anyhow::Ok((details, data))
@@ -424,7 +430,9 @@ impl GitProject {
         let task_branch_name = branch_name.clone();
         let task_worktree_path = worktree_path.to_path_buf();
         let refresh = self.operation_refresh(worktree_path);
-        let operation_id = self.begin_operation(
+        let progress = NetworkProgress::new();
+        let task_progress = progress.clone();
+        let operation_id = self.begin_network_operation(
             GitOperationKind::Pull,
             if local_changes == PullLocalChanges::Autostash {
                 msg!(
@@ -441,9 +449,10 @@ impl GitProject {
             },
             Some(remote_name.clone()),
             Some(branch_name.clone()),
+            worktree_path,
+            progress,
             cx,
         );
-        self.note_operation_worktree(operation_id, worktree_path);
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result: Result<(PullReport, RefreshData), PullFailure> = cx
                 .background_executor()
@@ -453,6 +462,7 @@ impl GitProject {
                         &task_remote_name,
                         &task_branch_name,
                         local_changes,
+                        &task_progress,
                     )?;
                     let data = refresh.gather()?;
                     Ok((report, data))
@@ -482,6 +492,7 @@ impl GitProject {
                                 local_changes,
                                 blocked_by_local_changes,
                             }),
+                            progress: None,
                             failure,
                         }));
                     };
@@ -642,7 +653,9 @@ impl GitProject {
         let task_worktree_path = worktree_path.to_path_buf();
         let refresh = self.operation_refresh(worktree_path);
         let kind = GitOperationKind::push(force);
-        let operation_id = self.begin_operation(
+        let progress = NetworkProgress::new();
+        let task_progress = progress.clone();
+        let operation_id = self.begin_network_operation(
             kind,
             if force {
                 msg!(
@@ -659,9 +672,10 @@ impl GitProject {
             },
             Some(remote_name.clone()),
             Some(remote_branch_name.clone()),
+            worktree_path,
+            progress,
             cx,
         );
-        self.note_operation_worktree(operation_id, worktree_path);
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result: anyhow::Result<(Message, Option<String>, RefreshData)> = cx
                 .background_executor()
@@ -687,7 +701,11 @@ impl GitProject {
                         args.push(task_remote_name.as_str());
                         let refspec = format!("HEAD:{}", task_remote_branch_name);
                         args.push(refspec.as_str());
-                        let details = run_git_network_command(&task_worktree_path, &args)?;
+                        let details = run_git_network_command(
+                            &task_worktree_path,
+                            &args,
+                            Some(&task_progress),
+                        )?;
                         let msg = if force {
                             msg!(
                                 "git.force_push.done",
@@ -826,7 +844,13 @@ mod tests {
         checkout: &TempRepo,
         local_changes: PullLocalChanges,
     ) -> Result<PullReport, PullFailure> {
-        run_pull(checkout.path(), "origin", "main", local_changes)
+        run_pull(
+            checkout.path(),
+            "origin",
+            "main",
+            local_changes,
+            &NetworkProgress::new(),
+        )
     }
 
     /// The remote and the checkout each commit a different first line of

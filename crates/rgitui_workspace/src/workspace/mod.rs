@@ -24,7 +24,7 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{div, Bounds, Context, Entity, EventEmitter, Render, Window, WindowHandle};
 use rgitui_ai::AiGenerator;
-use rgitui_git::GitProject;
+use rgitui_git::{GitOperationUpdate, GitProject};
 use rgitui_i18n::Message;
 
 use crate::{ToastKind, ToastLayer};
@@ -436,8 +436,12 @@ impl FocusedPanel {
 
 /// Tracks a long-running git operation in progress.
 pub(super) struct ActiveOperation {
-    pub id: u64,
-    pub label: Message,
+    /// The project the operation runs in; operation ids are only unique within
+    /// one.
+    pub project: gpui::EntityId,
+    /// The update that started it: the label, the checkout, and the live output
+    /// handle of a network operation.
+    pub update: GitOperationUpdate,
     pub started_at: Instant,
 }
 
@@ -571,6 +575,7 @@ impl Workspace {
         let workspace_switcher = cx.new(crate::WorkspaceSwitcher::new);
         let ref_picker = cx.new(crate::ref_picker::RefPicker::new);
         Self::subscribe_ref_picker(&ref_picker, cx);
+        let operation_progress = cx.new(crate::OperationProgressDialog::new);
         let workspace_dialog = cx.new(crate::WorkspaceDialog::new);
         let home = cx.new(crate::WorkspaceHome::new);
         // Until a repository opens, home is what the window shows.
@@ -643,6 +648,7 @@ impl Workspace {
                 theme_editor,
                 workspace_switcher,
                 ref_picker,
+                operation_progress,
             },
             operations: OperationState {
                 active_git_operation: None,

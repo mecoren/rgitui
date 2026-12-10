@@ -41,9 +41,38 @@ pub(crate) fn format_relative_time_full(timestamp: i64) -> SharedString {
     }
 }
 
+/// How long something has been running, in the two largest units that matter:
+/// "12s", "6m 30s", "1h 12m".
+pub(crate) fn format_elapsed(elapsed: std::time::Duration) -> SharedString {
+    let seconds = elapsed.as_secs();
+    if seconds < 60 {
+        t!("time.elapsed_seconds", seconds = seconds)
+    } else if seconds < 3600 {
+        t!(
+            "time.elapsed_minutes",
+            minutes = seconds / 60,
+            seconds = seconds % 60
+        )
+    } else {
+        t!(
+            "time.elapsed_hours",
+            hours = seconds / 3600,
+            minutes = (seconds % 3600) / 60
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn an_elapsed_time_grows_through_seconds_minutes_and_hours() {
+        assert_eq!(format_elapsed(Duration::from_secs(12)), "12s");
+        assert_eq!(format_elapsed(Duration::from_secs(390)), "6m 30s");
+        assert_eq!(format_elapsed(Duration::from_secs(4320)), "1h 12m");
+    }
 
     #[test]
     fn test_abbreviated_just_now() {

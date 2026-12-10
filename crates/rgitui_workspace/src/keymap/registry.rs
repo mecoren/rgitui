@@ -729,6 +729,12 @@ pub const CONTEXT_TREE: &[KeyContextNode] = &[
         modal: true,
         label: "the stash-branch dialog",
     },
+    KeyContextNode {
+        context: "OperationProgress",
+        parent: Some("Workspace"),
+        modal: true,
+        label: "the running operation's progress",
+    },
     // These three are not in `any_overlay_active`, so global shortcuts stay live
     // behind them.
     KeyContextNode {

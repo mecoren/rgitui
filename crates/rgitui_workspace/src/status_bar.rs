@@ -52,6 +52,9 @@ pub struct StatusBar {
     last_fetched: Option<i64>,
     repo_path: Option<SharedString>,
     on_path_click: Option<ClickHandler>,
+    /// Runs when the running operation is clicked; the workspace opens its
+    /// progress dialog.
+    on_operation_click: Option<ClickHandler>,
     /// Stops the running operation; set only while it can be stopped.
     on_cancel: Option<ClickHandler>,
 }
@@ -76,6 +79,7 @@ impl StatusBar {
             last_fetched: None,
             repo_path: None,
             on_path_click: None,
+            on_operation_click: None,
             on_cancel: None,
         }
     }
@@ -87,6 +91,16 @@ impl StatusBar {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_cancel = Some(Box::new(handler));
+        self
+    }
+
+    /// Makes the running operation's message a target that shows its
+    /// details and progress.
+    pub fn on_operation_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_operation_click = Some(Box::new(handler));
         self
     }
 
@@ -265,18 +279,36 @@ impl StatusBar {
                         .tooltip(t!("status_bar.cancel.tooltip"))
                         .on_click(handler)
                 });
+            let mut message = div()
+                .id("status-operation-progress")
+                .h_flex()
+                .min_w_0()
+                .gap(px(4.))
+                .children(indicator)
+                .child(
+                    Label::new(SharedString::from(msg.replace('\n', " ")))
+                        .size(LabelSize::Small)
+                        .color(msg_color)
+                        .truncate(),
+                );
+            if let Some(handler) = self.on_operation_click.take().filter(|_| self.is_loading) {
+                let hover_bg = colors.ghost_element_hover;
+                let active_bg = colors.ghost_element_active;
+                message = message
+                    .px(px(4.))
+                    .rounded_medium()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover_bg))
+                    .active(move |style| style.bg(active_bg))
+                    .tooltip(Tooltip::text(t!("status_bar.operation.tooltip")))
+                    .on_click(handler);
+            }
             left = left.child(Self::separator(colors)).child(
                 div()
                     .h_flex()
                     .min_w_0()
                     .gap(px(4.))
-                    .children(indicator)
-                    .child(
-                        Label::new(SharedString::from(msg.replace('\n', " ")))
-                            .size(LabelSize::Small)
-                            .color(msg_color)
-                            .truncate(),
-                    )
+                    .child(message)
                     .children(cancel),
             );
         }

@@ -26,6 +26,7 @@ mod issues_panel;
 pub mod keymap;
 mod markdown_preview;
 mod markdown_view;
+mod operation_progress_dialog;
 pub mod perf;
 mod prs_panel;
 mod ref_name;
@@ -79,6 +80,7 @@ pub use issues_panel::*;
 // macro; re-exported at the crate root where they used to live.
 pub use keymap::{CommandId, CommandMeta, ALL_COMMANDS};
 pub use markdown_view::*;
+pub use operation_progress_dialog::*;
 pub use prs_panel::*;
 pub use reflog_view::*;
 pub use rename_dialog::*;

@@ -1395,6 +1395,15 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
             GitProjectEvent::OperationUpdated(update) => {
                 let is_running = update.state == GitOperationState::Running;
                 let operation_id = update.id;
+                // A dialog showing this operation has nothing left to show once
+                // it ends: the outcome is reported the way every other outcome
+                // is.
+                if !is_running {
+                    let project_id = project.entity_id();
+                    this.overlays.operation_progress.update(cx, |dialog, cx| {
+                        dialog.hide_if(project_id, operation_id, cx);
+                    });
+                }
                 // An automatic fetch stays quiet when it works and reports a
                 // failure once, not on every interval.
                 let announce = this.observe_network_operation(&project, update, cx);
@@ -1415,8 +1424,8 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                         this.set_status_message(update.summary.clone(), cx);
                         this.operations.active_git_operation = Some(update.clone());
                         this.operations.active_operations.push(ActiveOperation {
-                            id: operation_id,
-                            label: update.summary.clone(),
+                            project: project.entity_id(),
+                            update: update.clone(),
                             started_at: Instant::now(),
                         });
                         // No toast: the status bar reports the operation while
@@ -1425,7 +1434,7 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                     GitOperationState::Succeeded => {
                         this.operations
                             .active_operations
-                            .retain(|op| op.id != operation_id);
+                            .retain(|op| op.update.id != operation_id);
                         if matches!(
                             update.kind,
                             rgitui_git::GitOperationKind::Fetch
@@ -1472,7 +1481,7 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                     GitOperationState::Failed => {
                         this.operations
                             .active_operations
-                            .retain(|op| op.id != operation_id);
+                            .retain(|op| op.update.id != operation_id);
                         if this
                             .operations
                             .active_git_operation
@@ -1501,7 +1510,7 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                     GitOperationState::Cancelled => {
                         this.operations
                             .active_operations
-                            .retain(|op| op.id != operation_id);
+                            .retain(|op| op.update.id != operation_id);
                         if this
                             .operations
                             .active_git_operation

@@ -4,8 +4,11 @@ use rgitui_settings::{current_git_auth_runtime, GitAuthRuntime, GitProviderRunti
 
 use super::argsafe::sh_quote;
 use super::failure::{failure, AuthFailure, AuthFailureReason, AuthTransport, OperationFailure};
+use crate::progress::LineBuffer;
+use crate::NetworkProgress;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Run a git network command via system git.
 ///
@@ -15,12 +18,19 @@ use std::process::Command;
 ///
 /// A failure caused by credentials carries an [`AuthFailure`] naming the host
 /// and what went wrong; its text is still git's own output.
-pub(crate) fn run_git_network_command(repo_path: &Path, args: &[&str]) -> Result<Option<String>> {
+///
+/// With `progress`, git is asked for transfer progress even though stderr is
+/// a pipe, and each line is reported to it as it arrives.
+pub(crate) fn run_git_network_command(
+    repo_path: &Path,
+    args: &[&str],
+    progress: Option<&NetworkProgress>,
+) -> Result<Option<String>> {
     let auth = current_git_auth_runtime();
     let remote_url = resolve_remote_url(repo_path, args);
 
     // --- First attempt: run as-is (with SSH key / HTTPS token if configured) ---
-    let result = run_git_command(repo_path, args, &auth, &remote_url, false);
+    let result = run_git_command(repo_path, args, &auth, &remote_url, false, progress);
 
     // --- If SSH auth failed, retry with HTTPS rewriting ---
     let (result, effective_url) = match result {
@@ -28,7 +38,7 @@ pub(crate) fn run_git_network_command(repo_path: &Path, args: &[&str]) -> Result
             Some(url) if is_ssh_url(url) && can_use_https(repo_path, &auth, url) => {
                 log::info!("SSH auth failed, retrying with HTTPS rewriting for {}", url);
                 (
-                    run_git_command(repo_path, args, &auth, &remote_url, true),
+                    run_git_command(repo_path, args, &auth, &remote_url, true, progress),
                     ssh_to_https(url),
                 )
             }
@@ -153,6 +163,7 @@ fn run_git_command(
     auth: &GitAuthRuntime,
     remote_url: &Option<String>,
     force_https: bool,
+    progress: Option<&NetworkProgress>,
 ) -> Result<Option<String>> {
     // Bound network inactivity for both HTTP and SSH transports. Git still owns
     // the child process, but these limits prevent a dead peer from hanging an
@@ -194,15 +205,31 @@ fn run_git_command(
         if let Some(pin) = pack_program_pin(subcommand) {
             cmd.arg(pin);
         }
+        // Git only draws progress for a terminal; ask for it explicitly now
+        // that stderr is read as a pipe.
+        if progress.is_some() && matches!(*subcommand, "fetch" | "pull" | "push") {
+            cmd.arg("--progress");
+        }
         cmd.args(rest);
     }
 
-    let output = cmd
-        .output()
-        .with_context(|| format!("Failed to run system git command: git {}", args.join(" ")))?;
+    let (status, stdout_bytes, stderr_text) = match progress {
+        Some(sink) => run_with_progress(cmd, sink)
+            .with_context(|| format!("Failed to run system git command: git {}", args.join(" ")))?,
+        None => {
+            let output = cmd.output().with_context(|| {
+                format!("Failed to run system git command: git {}", args.join(" "))
+            })?;
+            (
+                output.status,
+                output.stdout,
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            )
+        }
+    };
 
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+    let stderr = stderr_text.trim().to_string();
     let detail = if stderr.is_empty() {
         stdout
     } else if stdout.is_empty() {
@@ -211,23 +238,68 @@ fn run_git_command(
         format!("{stderr}\n{stdout}")
     };
 
-    if output.status.success() {
+    if status.success() {
         let detail = detail.trim().to_string();
         Ok((!detail.is_empty()).then_some(detail))
     } else {
         anyhow::bail!(
             "{}",
             if detail.is_empty() {
-                format!(
-                    "git {} failed with exit status {}",
-                    args.join(" "),
-                    output.status
-                )
+                format!("git {} failed with exit status {}", args.join(" "), status)
             } else {
                 detail
             }
         );
     }
+}
+
+/// Runs `cmd` with its stderr read line by line into `progress`, and returns
+/// the exit status, stdout and everything stderr carried once it exits.
+///
+/// The read happens on a thread of its own so git's progress keeps arriving
+/// while the process runs; `wait_with_output` drains stdout at the same time,
+/// so neither pipe can fill and stall git.
+fn run_with_progress(
+    mut cmd: Command,
+    progress: &NetworkProgress,
+) -> std::io::Result<(std::process::ExitStatus, Vec<u8>, String)> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stderr_pipe = child
+        .stderr
+        .take()
+        .expect("stderr is piped for every network command");
+    let sink = progress.clone();
+    let reader = std::thread::spawn(move || {
+        let mut buffer = LineBuffer::default();
+        // The raw bytes, not the cleaned lines: the pull-failure parser reads
+        // git's indentation to tell a file name from the advice after it.
+        let mut collected = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stderr_pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => {
+                    collected.extend_from_slice(&chunk[..read]);
+                    for line in buffer.feed(&chunk[..read]) {
+                        sink.push(&line);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        if let Some(line) = buffer.finish() {
+            sink.push(&line);
+        }
+        String::from_utf8_lossy(&collected).into_owned()
+    });
+    let output = child.wait_with_output()?;
+    let stderr = reader.join().unwrap_or_default();
+    Ok((output.status, output.stdout, stderr))
 }
 
 fn ssh_command(key_path: Option<&Path>) -> String {

@@ -627,7 +627,61 @@ impl GitProject {
         branch_name: Option<String>,
         cx: &mut Context<Self>,
     ) -> u64 {
+        self.begin_operation_with_progress(kind, summary, remote_name, branch_name, None, cx)
+    }
+
+    /// Starts an operation whose live output the user can watch, such as a
+    /// fetch or a pull.
+    pub(crate) fn begin_network_operation(
+        &mut self,
+        kind: GitOperationKind,
+        summary: Message,
+        remote_name: Option<String>,
+        branch_name: Option<String>,
+        worktree_path: &Path,
+        progress: crate::NetworkProgress,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         let id = self.allocate_operation_id();
+        // Recorded before the update is emitted: the view that shows the
+        // running operation reads the checkout from it.
+        self.note_operation_worktree(id, worktree_path);
+        self.start_operation(
+            id,
+            kind,
+            summary,
+            remote_name,
+            branch_name,
+            Some(progress),
+            cx,
+        );
+        id
+    }
+
+    fn begin_operation_with_progress(
+        &mut self,
+        kind: GitOperationKind,
+        summary: Message,
+        remote_name: Option<String>,
+        branch_name: Option<String>,
+        progress: Option<crate::NetworkProgress>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.allocate_operation_id();
+        self.start_operation(id, kind, summary, remote_name, branch_name, progress, cx);
+        id
+    }
+
+    fn start_operation(
+        &mut self,
+        id: u64,
+        kind: GitOperationKind,
+        summary: Message,
+        remote_name: Option<String>,
+        branch_name: Option<String>,
+        progress: Option<crate::NetworkProgress>,
+        cx: &mut Context<Self>,
+    ) {
         cx.emit(GitProjectEvent::OperationUpdated(GitOperationUpdate {
             id,
             kind,
@@ -636,13 +690,13 @@ impl GitProject {
             details: None,
             remote_name,
             branch_name,
-            worktree_path: None,
+            worktree_path: self.operation_worktree(id),
             retryable: false,
             pull: None,
+            progress,
             failure: None,
         }));
         cx.notify();
-        id
     }
 
     /// The id for an operation that is reported only once it has finished, so
@@ -692,6 +746,7 @@ impl GitProject {
             worktree_path: self.operation_worktree(id),
             retryable: false,
             pull: None,
+            progress: None,
             failure: None,
         }));
     }
@@ -716,6 +771,7 @@ impl GitProject {
             worktree_path: self.operation_worktree(id),
             retryable: names.2,
             pull: None,
+            progress: None,
             failure: None,
         }));
     }
@@ -743,6 +799,7 @@ impl GitProject {
             worktree_path: self.operation_worktree(id),
             retryable: names.2,
             pull: None,
+            progress: None,
             failure: failure::failure_of(error),
         }));
     }
@@ -768,6 +825,7 @@ impl GitProject {
             worktree_path: self.operation_worktree(id),
             retryable: false,
             pull: None,
+            progress: None,
             failure: None,
         }));
     }

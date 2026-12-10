@@ -856,6 +856,9 @@ pub struct GitOperationUpdate {
     pub retryable: bool,
     /// Set on the updates that finish a pull; `None` for everything else.
     pub pull: Option<PullAttempt>,
+    /// The live output of a network operation, for the view that shows its
+    /// progress while it runs; `None` for everything else and once it ends.
+    pub progress: Option<crate::NetworkProgress>,
     /// Why a failed operation failed, when the workspace can offer a way
     /// forward for it.
     pub failure: Option<crate::OperationFailure>,

@@ -11,7 +11,7 @@ use rgitui_ui::{
 };
 
 use crate::keymap;
-use crate::{CommandId, PanelToggles, StatusBar, TitleBar, ToastKind};
+use crate::{CommandId, PanelToggles, RunningOperation, StatusBar, TitleBar, ToastKind};
 
 use super::{
     BottomPanelMode, CommitInputResize, DetailPanelResize, DiffViewerResize, FocusedPanel,
@@ -473,6 +473,7 @@ impl Render for Workspace {
                 .child(self.dialogs.repo_clone_dialog.clone())
                 .child(self.overlays.shortcuts_help.clone())
                 .child(self.overlays.workspace_switcher.clone())
+                .child(self.overlays.operation_progress.clone())
                 .child(self.dialogs.workspace_dialog.clone());
             let title_bar = self.title_bar_chrome(TitleBar::home(), cx);
             return root
@@ -678,22 +679,46 @@ impl Render for Workspace {
         // A running operation is reported here, in the status bar, for as long
         // as it runs; the transient status message expires after a few seconds
         // and would leave a slow fetch with nothing saying it is still going.
-        // Nothing else in the window changes size while it runs.
-        let running_label = self.operations.active_operations.last().map(|op| {
-            let label = op.label.translated();
-            let elapsed = op.started_at.elapsed().as_secs();
+        // Nothing else in the window changes size while it runs. Clicking it
+        // opens the operation's details and, for a network operation, git's
+        // live progress.
+        let running_operation =
+            self.operations
+                .active_operations
+                .last()
+                .map(|op| RunningOperation {
+                    project: op.project,
+                    id: op.update.id,
+                    summary: op.update.summary.clone(),
+                    started_at: op.started_at,
+                    remote_name: op.update.remote_name.clone(),
+                    branch_name: op.update.branch_name.clone(),
+                    worktree_path: op.update.worktree_path.clone(),
+                    progress: op.update.progress.clone(),
+                });
+        let running_label = running_operation.as_ref().map(|operation| {
+            let label = operation.summary.translated();
+            let elapsed = operation.started_at.elapsed().as_secs();
             if elapsed >= 2 {
                 SharedString::from(format!("{} ({}s)", label, elapsed))
             } else {
                 label
             }
         });
+        if let Some(operation) = running_operation {
+            let opened = operation.clone();
+            status_bar = status_bar.on_operation_click(cx.listener(
+                move |this, _: &ClickEvent, _window, cx| {
+                    this.open_operation_progress(opened.clone(), cx);
+                },
+            ));
+        }
         // A commit whose hooks are running can be stopped from here.
         if let Some(id) = self
             .operations
             .active_operations
             .last()
-            .map(|op| op.id)
+            .map(|op| op.update.id)
             .filter(|id| {
                 self.operations
                     .active_git_operation
@@ -1753,6 +1778,7 @@ impl Render for Workspace {
             .child(self.overlays.shortcuts_help.clone())
             .child(self.overlays.workspace_switcher.clone())
             .child(self.overlays.ref_picker.clone())
+            .child(self.overlays.operation_progress.clone())
             .child(self.dialogs.workspace_dialog.clone());
 
         root.child(title_bar).child(body).into_any_element()

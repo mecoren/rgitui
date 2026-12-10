@@ -8,11 +8,22 @@ use rgitui_ui::{
     scrollable, ButtonSize, ButtonStyle, Icon, IconButton, IconName, IconSize, Label, LabelSize,
 };
 
-use crate::ToastKind;
+use crate::{RunningOperation, ToastKind};
 
 use super::{Workspace, OPERATION_OUTPUT_AUTO_HIDE_SECS};
 
 impl Workspace {
+    /// Opens the progress dialog for a running operation, from the status bar.
+    pub(super) fn open_operation_progress(
+        &mut self,
+        operation: RunningOperation,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays
+            .operation_progress
+            .update(cx, |dialog, cx| dialog.show(operation, cx));
+    }
+
     pub(super) fn schedule_operation_output_auto_hide(
         &mut self,
         timestamp: Instant,
