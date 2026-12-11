@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-11
+
+A visual and workflow release. The interface moves to one type scale and a
+new look, the sidebar, Settings, tabs and dialogs are rebuilt, and the
+remaining panels get the scrollbars they were missing. The diff gains text
+selection and view options, a home screen and worktree view put your
+repositories in front, and Simplified Chinese is a complete interface
+language. Refreshes, searches and many worktrees cost less.
+
 ### Added
 
 - **A scrollbar wherever something scrolls.** Only the diff and a few
