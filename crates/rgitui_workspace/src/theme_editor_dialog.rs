@@ -38,6 +38,10 @@ pub enum ThemeEditorEvent {
     Closed,
 }
 
+/// The label column the name row and every palette row share, so their
+/// controls line up down the dialog.
+const LABEL_WIDTH: f32 = 112.;
+
 /// The groups the palette's fields are shown in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -370,6 +374,7 @@ impl ThemeEditorDialog {
                 let hex = hsla_to_hex((field.get)(&palette));
                 cx.new(|cx| {
                     let mut input = TextInput::new(cx);
+                    input.set_compact(true);
                     input.set_text(hex, cx);
                     input
                 })
@@ -617,14 +622,42 @@ impl ThemeEditorDialog {
             .flex()
             .flex_row()
             .items_center()
-            .gap_3()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
             .py(px(2.))
             .child(
-                div().w(px(170.)).min_w_0().child(
+                div().flex_none().w(px(LABEL_WIDTH)).child(
                     Label::new(rgitui_i18n::translate(field.label))
                         .body()
                         .truncate(),
                 ),
+            )
+            // The warning keeps its slot when a colour passes, so a row that
+            // starts warning does not step its neighbours out of line. It sits
+            // with the swatch it is about, not at the cell's edge, where it
+            // would read as belonging to the next colour.
+            .child(
+                div()
+                    .h_flex()
+                    .flex_none()
+                    .w(px(18.))
+                    .justify_end()
+                    .when_some(warning, |slot, warning| {
+                        slot.child(
+                            div()
+                                .id(gpui::ElementId::NamedInteger(
+                                    "theme-editor-contrast".into(),
+                                    index as u64,
+                                ))
+                                .child(
+                                    Icon::new(IconName::AlertTriangle)
+                                        .size(IconSize::Small)
+                                        .color(Color::Warning),
+                                )
+                                .tooltip(Tooltip::text(warning)),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -635,22 +668,13 @@ impl ThemeEditorDialog {
                     .border_color(colors.border)
                     .bg(color),
             )
-            .child(div().w(px(140.)).code_font_family(cx).child(input.clone()))
-            .when_some(warning, |row, warning| {
-                row.child(
-                    div()
-                        .id(gpui::ElementId::NamedInteger(
-                            "theme-editor-contrast".into(),
-                            index as u64,
-                        ))
-                        .child(
-                            Icon::new(IconName::AlertTriangle)
-                                .size(IconSize::Small)
-                                .color(Color::Warning),
-                        )
-                        .tooltip(Tooltip::text(warning)),
-                )
-            })
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(112.))
+                    .code_font_family(cx)
+                    .child(input.clone()),
+            )
     }
 }
 
@@ -682,10 +706,11 @@ impl Render for ThemeEditorDialog {
             .flex()
             .flex_row()
             .items_center()
-            .gap_3()
+            .gap_2()
             .child(
                 div()
-                    .w(px(170.))
+                    .flex_none()
+                    .w(px(LABEL_WIDTH))
                     .child(Label::new(t!("theme_editor.name")).body()),
             )
             .child(div().flex_1().min_w_0().child(self.name_input.clone()))
@@ -709,17 +734,32 @@ impl Render for ThemeEditorDialog {
         let mut body = div()
             .id("theme-editor-body")
             .v_flex()
+            .w_full()
             .px_4()
             .py_3()
-            .gap(px(20.))
+            .gap(px(16.))
             .child(name_row);
         for section in Section::ALL {
             let mut group = div()
                 .v_flex()
                 .gap_1()
                 .child(Label::new(section.title()).caption().color(Color::Muted));
-            for index in (0..self.fields.len()).filter(|i| self.fields[*i].section == section) {
-                group = group.child(self.render_field(index, &palette, cx));
+            let fields: Vec<usize> = (0..self.fields.len())
+                .filter(|i| self.fields[*i].section == section)
+                .collect();
+            // Two colours to a row, so the palette uses the width and the
+            // dialog scrolls through eleven rows instead of twenty-one.
+            for pair in fields.chunks(2) {
+                let mut row = div().flex().flex_row().items_center().w_full().gap_4();
+                for index in pair {
+                    row = row.child(self.render_field(*index, &palette, cx));
+                }
+                if pair.len() == 1 {
+                    // Keep a lone field on the left, where the row above it
+                    // starts, rather than stretching it across both columns.
+                    row = row.child(div().flex_1());
+                }
+                group = group.child(row);
             }
             body = body.child(group);
         }
@@ -782,7 +822,11 @@ impl Render for ThemeEditorDialog {
                     ),
             )
             .child(
+                // A flex column, not a plain block: the scrolling body has to
+                // shrink to the space left between the header and the footer,
+                // or it grows past the footer and draws its last rows over it.
                 div()
+                    .v_flex()
                     .flex_1()
                     .min_h_0()
                     .child(scrollable("theme-editor-scroll", body)),

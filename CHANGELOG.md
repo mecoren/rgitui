@@ -146,6 +146,10 @@
   the sidebar no longer repeats the repository name, the commit panel folds
   away while there is nothing to commit, and the status bar shows when you
   last fetched instead of the branch.
+- **The theme editor uses two colours to a row** instead of one, so the
+  palette is half as long, and a contrast warning keeps its slot beside the
+  swatch it is about instead of moving the row. The hex fields are compact
+  and line up with the swatches above them.
 
 ### Fixed
 
