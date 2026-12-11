@@ -79,7 +79,9 @@ impl Dialog {
     }
 
     /// A footer button. Add the secondary action first and the primary last, so
-    /// the primary sits at the right edge as in every other dialog.
+    /// the primary sits at the right edge as in every other dialog. Secondary
+    /// actions (Cancel, Close) use `ButtonStyle::Outlined`, the standard
+    /// control face every dialog footer shares.
     pub(crate) fn button(mut self, button: impl IntoElement) -> Self {
         self.buttons.push(button.into_any_element());
         self

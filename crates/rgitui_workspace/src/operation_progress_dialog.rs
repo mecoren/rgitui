@@ -273,7 +273,7 @@ impl Render for OperationProgressDialog {
                     let copied = operation.output.translated();
                     dialog = dialog.button(
                         Button::new("copy-operation-output", t!("workspace.auth.copy_details"))
-                            .style(ButtonStyle::Subtle)
+                            .style(ButtonStyle::Outlined)
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     copied.to_string(),
@@ -288,7 +288,7 @@ impl Render for OperationProgressDialog {
         dialog
             .button(
                 Button::new("close-operation-progress", t!("common.close"))
-                    .style(ButtonStyle::Subtle)
+                    .style(ButtonStyle::Outlined)
                     .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
             )
             .render(

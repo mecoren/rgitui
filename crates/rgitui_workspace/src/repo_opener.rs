@@ -481,7 +481,7 @@ impl Render for RepoOpener {
                 .border_color(colors.border)
                 .child(
                     Button::new("cancel-open", t!("common.cancel"))
-                        .style(ButtonStyle::Subtle)
+                        .style(ButtonStyle::Outlined)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.dismiss(cx);
                         })),

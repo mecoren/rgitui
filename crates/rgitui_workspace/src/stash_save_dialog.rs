@@ -185,7 +185,7 @@ impl Render for StashSaveDialog {
             .button(
                 Button::new("stash-save-cancel", t!("common.cancel"))
                     .size(ButtonSize::Default)
-                    .style(ButtonStyle::Subtle)
+                    .style(ButtonStyle::Outlined)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.dismiss(cx);
                     })),

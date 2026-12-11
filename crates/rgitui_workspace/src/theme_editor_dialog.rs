@@ -746,7 +746,7 @@ impl Render for ThemeEditorDialog {
             )
             .child(
                 Button::new("btn-cancel", t!("common.cancel"))
-                    .style(ButtonStyle::Subtle)
+                    .style(ButtonStyle::Outlined)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))),
             )
             .child(

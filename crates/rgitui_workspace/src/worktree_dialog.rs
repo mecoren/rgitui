@@ -266,7 +266,7 @@ impl Render for WorktreeDialog {
             .button(
                 Button::new("worktree-dialog-cancel", t!("common.cancel"))
                     .size(ButtonSize::Default)
-                    .style(ButtonStyle::Subtle)
+                    .style(ButtonStyle::Outlined)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.dismiss(cx);
                     })),

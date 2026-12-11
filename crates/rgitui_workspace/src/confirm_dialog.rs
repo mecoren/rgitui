@@ -323,7 +323,7 @@ impl Render for ConfirmDialog {
             .button(
                 Button::new("confirm-cancel", t!("common.cancel"))
                     .size(ButtonSize::Default)
-                    .style(ButtonStyle::Subtle)
+                    .style(ButtonStyle::Outlined)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.cancel(cx);
                     })),

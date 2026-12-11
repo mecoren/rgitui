@@ -160,7 +160,7 @@ impl Render for BranchDialog {
             .button(
                 Button::new("cancel-branch", t!("common.cancel"))
                     .size(ButtonSize::Default)
-                    .style(ButtonStyle::Subtle)
+                    .style(ButtonStyle::Outlined)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.dismiss(cx);
                     })),

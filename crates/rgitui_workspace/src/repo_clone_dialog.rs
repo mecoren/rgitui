@@ -277,7 +277,7 @@ impl Render for RepoCloneDialog {
             .button(
                 Button::new("cancel", t!("common.cancel"))
                     .size(ButtonSize::Default)
-                    .style(ButtonStyle::Subtle)
+                    .style(ButtonStyle::Outlined)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.hide(cx);
                     })),

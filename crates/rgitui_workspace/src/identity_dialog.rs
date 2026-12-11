@@ -185,7 +185,7 @@ impl Render for IdentityDialog {
             .button(
                 Button::new("identity-use-global", t!("identity_dialog.use_global"))
                     .size(ButtonSize::Default)
-                    .style(ButtonStyle::Subtle)
+                    .style(ButtonStyle::Outlined)
                     .disabled(!has_global)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.use_global(window, cx);
@@ -194,7 +194,7 @@ impl Render for IdentityDialog {
             .button(
                 Button::new("identity-cancel", t!("common.cancel"))
                     .size(ButtonSize::Default)
-                    .style(ButtonStyle::Subtle)
+                    .style(ButtonStyle::Outlined)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.dismiss(cx);
                     })),
