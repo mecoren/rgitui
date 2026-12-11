@@ -2475,7 +2475,11 @@ struct RowStyle {
     focus_border: Hsla,
     accent: Hsla,
     transparent: Hsla,
-    panel_bg: Hsla,
+    /// The sidebar surface with its translucency resolved: the panel over the
+    /// window ground. Hover states and the hover-action overlay paint it
+    /// opaque, so text under them cannot show through — the Argus themes
+    /// compose their panels from translucent layers.
+    ground: Hsla,
 }
 
 impl RowStyle {
@@ -2489,8 +2493,14 @@ impl RowStyle {
             focus_border: colors.border_focused,
             accent: colors.accent,
             transparent: colors.border_transparent,
-            panel_bg: colors.panel_background,
+            ground: colors.background.blend(colors.panel_background),
         }
+    }
+
+    /// `tint` painted over the opaque row ground, for the states that must
+    /// hide what is under them.
+    fn painted(self, tint: Hsla) -> Hsla {
+        self.ground.blend(tint)
     }
 
     /// A row's frame.
@@ -2507,12 +2517,12 @@ impl RowStyle {
         cursor: bool,
     ) -> gpui::Stateful<gpui::Div> {
         let cursor = cursor && self.focused;
-        let hover_bg = if selected {
+        let hover_bg = self.painted(if selected {
             self.selected_bg
         } else {
             self.hover_bg
-        };
-        let active_bg = self.active_bg;
+        });
+        let active_bg = self.painted(self.active_bg);
         let accent = self.accent;
         div()
             .id(id)
@@ -2533,8 +2543,8 @@ impl RowStyle {
             } else {
                 self.transparent
             })
-            .when(selected, |el| el.bg(self.selected_bg))
-            .when(cursor && !selected, |el| el.bg(self.hover_bg))
+            .when(selected, |el| el.bg(self.painted(self.selected_bg)))
+            .when(cursor && !selected, |el| el.bg(self.painted(self.hover_bg)))
             .hover(move |s| s.bg(hover_bg))
             .active(move |s| s.bg(active_bg))
             .cursor_pointer()
@@ -2558,16 +2568,18 @@ impl RowStyle {
     /// name keeps the row's full width until the user reaches for an action,
     /// and the row's tooltip carries the full name for when they do. Hidden
     /// actions are not painted, so they cannot be clicked by accident either.
+    /// The backdrop is the row's own colour made opaque, so the name under
+    /// the actions is masked instead of showing through them.
     fn hover_actions(
         self,
         selected: bool,
         actions: impl IntoIterator<Item = gpui::AnyElement>,
     ) -> gpui::Div {
-        let tint = if selected {
+        let backdrop = self.painted(if selected {
             self.selected_bg
         } else {
             self.hover_bg
-        };
+        });
         div()
             .absolute()
             .top_0()
@@ -2575,7 +2587,7 @@ impl RowStyle {
             .h_full()
             .invisible()
             .group_hover(ROW_GROUP, |s| s.visible())
-            .bg(self.panel_bg)
+            .bg(backdrop)
             .child(
                 div()
                     .h_full()
@@ -2583,7 +2595,6 @@ impl RowStyle {
                     .pl(px(6.))
                     .pr(px(4.))
                     .gap(px(2.))
-                    .bg(tint)
                     .children(actions),
             )
     }
@@ -5291,6 +5302,24 @@ mod tests {
         }
         assert_eq!(remote_short_name("https://example.com/repo.git"), "repo");
         assert_eq!(remote_short_name("/srv/git/project.git"), "git/project");
+    }
+
+    /// Argus paints its panels as translucent layers. The row's hover fill and
+    /// the backdrop of its actions resolve that translucency to an opaque
+    /// colour, so a name under the actions cannot show through them.
+    #[test]
+    fn hover_actions_mask_a_translucent_panel() {
+        let theme = rgitui_theme::builtin_theme(rgitui_theme::argus::LIGHT)
+            .expect("Argus Light is a built-in theme");
+        let style = RowStyle::new(30.0, true, &theme.colors);
+        for tint in [style.hover_bg, style.selected_bg, style.active_bg] {
+            let painted = style.painted(tint);
+            assert!(
+                (painted.a - 1.0).abs() < 1e-6,
+                "the painted row background must be opaque, got {}",
+                painted.a
+            );
+        }
     }
 
     #[test]
