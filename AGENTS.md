@@ -63,6 +63,7 @@ git push origin wait
 | `.github/workflows/ci.yml` | 保留本 fork 的触发分支（`wait`），叠加上游的构建修复 |
 | 纯 UI 冲突（布局、样式、主题、排版） | **以 `wait` 为准**，只吸收上游与功能/缺陷相关的部分；判断不了就停下来问用户 |
 | i18n（`crates/rgitui_i18n/src/en.rs`、`assets/locales/*.json`） | 按 key 合并，保留本 fork 的文案与 key；上游新增的 key 直接加入 |
+| 发布产物（`CHANGELOG.md`、`CHANGELOG.zh-CN.md`、`crates/rgitui/resources/linux/com.rgitui.app.metainfo.xml`） | 按版本段合并，两边条目都保留；合并时同一版本号出现两段则合成一段（日期取本 fork 的发布日），历史里已有的重复段不动；已发布的 tag 不移动 |
 | 上游新增功能，本 fork 没有 | 不用 `git checkout --theirs` 整段搬，按第 5 节移植 |
 
 补充：
@@ -130,3 +131,55 @@ cargo test --workspace
 - 合并上游时，上游新增的 `en.rs` key 必须在同一次合并中补上 `zh-CN.json` 译文，不允许把界面留成中英混杂。
 - 提交前运行 `cargo test -p rgitui_i18n`；设置 → 外观 的语言列表应显示简体中文「已完整翻译」（无「X 条尚未翻译」）。
 - 拿不准的译文先用英文原文占位，并在提交正文标注待定；不允许留下空字符串冒充已翻译。
+
+## 10. 版本发布流程（用户说「发版」时执行）
+
+用户说「发版 / 发布新版本 / 打 tag / 升版本到 X.Y.Z」时按本节**完整执行**，不是只改版本号。产出：把上一版本到现在的用户可见改动写进 `CHANGELOG.md` 顶部版本段，同步版本号、AppStream 元数据与日期，提交、打 tag、推送——**推送 tag 就是发版**：`release.yml` 在 `v*` tag 上做版本审计、三平台构建，全部通过后创建 GitHub Release。
+
+### 10.1 单一事实来源
+
+- **更新日志是 `CHANGELOG.md` 加 `CHANGELOG.zh-CN.md` 两份**：英文 `CHANGELOG.md` 由 `release.yml` 取 `## [X.Y.Z]` 段当 GitHub Release 正文，取不到时退回 GitHub 自动生成的 notes（不会失败，所以漏写没有 CI 兜底）；中文 `CHANGELOG.zh-CN.md` 是应用内「关于 → 更新日志」的中文版本，两份的版本段、日期、分类与条目一一对应。文件顶部始终保留 `## [Unreleased]`，新版本段插在它下面，格式 `## [X.Y.Z] - YYYY-MM-DD`；分类沿用 `### Added` / `### Changed` / `### Fixed`（性能改动可用 `### Performance`），条目写成 `- **短标题** — 用户能感知的变化`，沿用相邻版本段的风格，不写提交流水账。应用内按设置语言选择：中文界面读 `CHANGELOG.zh-CN.md`，其他语言读 `CHANGELOG.md`。
+- **版本号真值**在 `crates/rgitui/Cargo.toml` 的 `[package] version`；应用内只读 `env!("CARGO_PKG_VERSION")`（`update_checker.rs`），**禁止新增版本字面量**；注释里的举例写 `vX.Y.Z` 占位。
+- **版本号不是只有一处，是「一处真值 + 若干必须同步的副本」**：
+
+  | 位置 | 关系 | 漏改后果 |
+  |---|---|---|
+  | `crates/rgitui/Cargo.toml` `[package] version` | 真值 | — |
+  | 其余 11 个 `crates/*/Cargo.toml` | 手工副本（本 workspace 不做版本继承） | 各 crate 版本不一致，`Cargo.lock` 混版本 |
+  | `Cargo.lock` | 派生 | 不用手改，`cargo check` 自动重写 |
+  | `CHANGELOG.md` 的 `## [X.Y.Z] - YYYY-MM-DD` | 手工副本 | Release 正文退回自动 notes |
+  | `CHANGELOG.zh-CN.md` 的同号版本段 | 手工副本 | 中文界面的更新日志缺这一段（`about_section` 测试会拦下） |
+  | `crates/rgitui/resources/linux/com.rgitui.app.metainfo.xml` 顶部 `<release>` | 手工副本 | `cargo test` 失败（`linux_metadata.rs`） |
+  | git tag `vX.Y.Z` | 手工 | `release.yml` preflight 失败（tag ≠ crate 版本） |
+  | 安装包文件名、`.deb`、DMG 版本 | 参数注入（`RGITUI_VERSION`、`-DMyAppVersion`） | 无副本，不用手改 |
+
+- **版本与日期由测试互相约束**：`crates/rgitui/tests/linux_metadata.rs` 要求 metainfo 最新 `<release>` 的版本等于 crate 版本、`CHANGELOG.md` 每个已发布段的 `(版本, 日期)` 都出现在 metainfo、metainfo 严格降序。CHANGELOG 与 metainfo 的日期必须一致，两处都要手改；`about_section` 的测试要求中英文日志的版本、日期、分类与条目数一致，并确认中文段有实际中文内容。
+- **tag 必须等于 `v` + crate 版本**，否则 preflight 在构建前失败；tag 带 `-`（如 `v0.8.0-rc.1`）会被标成 prerelease，`/releases/latest` 不返回它。
+- **应用内更新检查读本 fork 的 Release**：`update_checker.rs` 读 `CARGO_PKG_REPOSITORY` 的 `/releases/latest`，根 `Cargo.toml` 的 `repository` 固定为 `https://github.com/mecoren/rgitui`。不要把它改回上游；否则「关于 → 检查更新」会去查上游的版本。
+
+### 10.2 执行顺序
+
+1. **定基线**：`git fetch origin --prune`、`git fetch upstream --prune`，`git tag --sort=-v:refname | head -1` 取最新 tag。基线只看 tag，不看 `Cargo.toml`（`wait` 上可能已预置了版本号）。发版只发布 `wait` 当前内容；要带上游新提交，先按第 3 节单独完成同步再发版，不把同步混进发布提交。
+2. **收集提交**：`git log --oneline --no-merges <上一版本 tag>..HEAD`。纳入 `wait` 上的用户可见功能与修复、以及同步上游带进来的用户可见改动（`## [Unreleased]` 里通常已有上游条目，逐条核对）。排除 `docs:` / `chore:` / `ci:` / `style:` / `test:`、纯内部重构、发布提交自身与 bot 贡献墙；一个功能的多条提交合并成一条。
+3. **定版本号**：用户点名就用；没点名按语义化版本升位（有用户可见新功能升次版本号，只有修复升补丁号）。**必须高于本 fork 与上游已有的全部 tag**（`git ls-remote --tags origin`、`git ls-remote --tags upstream` 核对），否则推 tag 会被拒收，或与上游同名 tag 指向不同提交。**已打过 tag 的版本段永不改写**；用户要求重写已发布版本的日志时先按第 7 节确认，只动文案，不动版本号与 tag。
+4. **写日志**：在 `## [Unreleased]` 下插入 `## [X.Y.Z] - YYYY-MM-DD`（日期取发版当天），原有的未发布条目即归入新段，`## [Unreleased]` 保持空段；再补 fork 自己的条目。英文写 `CHANGELOG.md`，中文写 `CHANGELOG.zh-CN.md`，两份的版本、日期、分类与条目一一对应；不写未实测的平台结论，没有内容的分类整节省略。
+5. **同步版本与元数据**：按 10.1 清单逐个对齐——12 个 `crates/*/Cargo.toml`、`CHANGELOG.md`、`CHANGELOG.zh-CN.md`、metainfo 顶部 `<release version="X.Y.Z" date="YYYY-MM-DD">`（`url` 指向本 fork 的 `https://github.com/mecoren/rgitui/releases/tag/vX.Y.Z`），再跑 `cargo check` 重写 `Cargo.lock`。
+6. **校验**：第 6 节全套零失败（`cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）。`cargo test --workspace` 会跑 `linux_metadata`，版本或日期漏一处就红；`about_section` 的测试要求中英文日志的版本与日期列表一致，并确认中文段有实际中文内容。再确认两份日志的 `## [X.Y.Z]` 段非空，`git status --short` 只有版本号、两份 CHANGELOG、metainfo、Cargo.lock。
+7. **提交**：`chore(release): X.Y.Z`，一个提交只含第 5 步的文件，不夹带功能改动。
+8. **打 tag**：`git tag -a vX.Y.Z -m "rgitui X.Y.Z"`（沿用既有 annotated tag 形态）。tag 名必须等于 `v` + crate 版本。
+9. **推送**：`git push origin wait`，再 `git push origin vX.Y.Z`；不要 `git push --tags` 盲推历史 tag。tag 推上去即公开 Release：`release.yml` 的 preflight（tag 对 crate 版本、工具链 pin）通过后，verify（fmt / clippy / test）与 Windows（zip + Inno Setup 安装包）、Linux（AppImage + tar.gz + deb）、macOS（aarch64 + x86_64 DMG）构建并行跑，全部通过才创建 Release（正文取 CHANGELOG 版本段，附件附 `SHA256SUMS.txt`，含 `-` 的 tag 标 prerelease）。同时 `wait` 上的 CI 也要绿。
+10. **发完自检**：等 `release.yml` 全绿，在 Release 页确认正文是该版本段、各平台产物与 `SHA256SUMS.txt` 齐全、文件名里的版本正确；装一次 Windows 安装包，确认「应用和功能」里的版本、启动无 panic、能正常打开仓库；「关于 → 检查更新」应能识别本 fork 刚发布的 Release（`repository` 指向本 fork），中文界面下「更新日志」应显示中文条目。
+
+### 10.3 不要顺手改的
+
+- `release.yml`、`ci.yml`、`script/bundle-*`、`rust-toolchain.toml`：发布链路与校验门禁。`RUST_TOOLCHAIN` 在 `ci.yml`、`release.yml` 各写一份，preflight 与 `rust-toolchain.toml` 比对；发版不升级工具链、不改触发分支。
+- `[profile.release]` / `[profile.perf]` 等构建配置。
+- `README.md`：徽章与下载链接指向上游，不含应用版本号，发版不需要动。
+- 本地 `cargo build --release` 产出的是 dev 渠道（`cn.wait.rgitui.dev`、`rgitui.dev` keyring），不是发布包；本地预演分发内容用 `script/bundle-*`（会设 `RGITUI_RELEASE=1`）。CI 构建因 `GITHUB_ACTIONS=true` 自动是 release 渠道。
+- `workflow_dispatch` 不是预演：它同样会创建正式 Release，只在需要重跑同一 tag 时用。
+
+### 10.4 例外
+
+- **tag 撞号/漂移**：远端已有同名 tag 却指向别的提交（并行会话先推过，或上游发布了同号版本）。删远端 tag 属公开动作，先按第 7 节问用户，再 `git push origin :refs/tags/vX.Y.Z` → `git tag -f vX.Y.Z <commit>` → `git push origin refs/tags/vX.Y.Z`；更省事的做法是换一个更高的版本号重发。上游发布了同号 tag 时不要移动任何 tag，把 CHANGELOG 的两段合并，下一个 fork 版本继续高于上游；此后 `git fetch upstream` 会在该 tag 上报 `would clobber existing tag`，属预期，不要强制覆盖本 fork 的 tag。
+- **构建失败**：修完走正常提交；优先用同一 tag 的 `workflow_dispatch` 重跑。`wait` 上的 CI 红了就是没完成，不要删 tag 掩盖。
+- 禁止对 `wait` / `main` rebase 或 force push；tag 只向前新增。
