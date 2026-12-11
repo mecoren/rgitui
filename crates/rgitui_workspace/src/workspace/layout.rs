@@ -228,11 +228,11 @@ impl Workspace {
 
     /// Translate the configured base font size into a window rem size.
     ///
-    /// Components render body text at `rems(0.875)`, so against GPUI's 16px
-    /// default rem the interface already had a 14px base — the setting's own
-    /// default. Scaling relative to that keeps the default pixel-identical to
-    /// the previous behaviour while making the label literally true: body text
-    /// lands at exactly `font_size` pixels.
+    /// Body text is authored as `TypeSize::BODY` pixels against GPUI's 16px
+    /// default rem, so against that baseline every token scaled at
+    /// `font_size / DEFAULT_UI_FONT_SIZE`. Scaling relative to it keeps the
+    /// default pixel-identical to the previous behaviour while making the
+    /// label literally true: body text lands at exactly `font_size` pixels.
     pub(super) fn rem_size_for_font_size(font_size: u32) -> gpui::Pixels {
         let clamped = font_size.clamp(MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE);
         px(clamped as f32 * BASELINE_REM_SIZE / DEFAULT_UI_FONT_SIZE as f32)
@@ -2903,9 +2903,11 @@ mod terminal_args_cross_platform_tests {
         let default = Workspace::rem_size_for_font_size(14);
         let large = Workspace::rem_size_for_font_size(20);
         assert!(small < default && default < large);
-        // Body text renders at rems(0.875), which must land on the configured
-        // size in pixels — that is what the setting's label promises.
-        assert!((f32::from(large) * 0.875 - 20.0).abs() < 0.001);
+        // Body text is authored in pixels against the baseline rem, so it must
+        // land on the configured size in pixels — that is what the setting's
+        // label promises.
+        let body_rems = rgitui_theme::rems_from_px(rgitui_theme::TypeSize::BODY).0;
+        assert!((f32::from(large) * body_rems - 20.0).abs() < 0.001);
     }
 
     #[test]
