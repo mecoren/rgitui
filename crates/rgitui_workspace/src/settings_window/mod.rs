@@ -18,6 +18,7 @@
 //! render loop updates the in-memory state on resize/move; the on-disk
 //! write happens on window close to avoid per-frame keychain access.
 
+mod about_section;
 mod accounts_section;
 mod ai_section;
 mod appearance;

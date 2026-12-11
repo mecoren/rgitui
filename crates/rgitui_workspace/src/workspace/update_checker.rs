@@ -86,7 +86,11 @@ pub fn check_for_updates(workspace: WeakEntity<Workspace>, cx: &mut Context<Work
         cx.background_executor().timer(Duration::from_secs(5)).await;
 
         let release_info = match fetch_latest_release(http_client, &repo).await {
-            Ok(info) => info,
+            Ok(Some(info)) => info,
+            Ok(None) => {
+                log::debug!("Update check: no releases published yet");
+                return;
+            }
             Err(e) => {
                 log::debug!("Update check failed: {}", e);
                 return;
@@ -161,9 +165,15 @@ pub fn check_for_updates(workspace: WeakEntity<Workspace>, cx: &mut Context<Work
 }
 
 /// Release info extracted from GitHub's /releases/latest response.
-struct ReleaseInfo {
-    version: String,
-    html_url: Option<String>,
+pub(crate) struct ReleaseInfo {
+    pub(crate) version: String,
+    pub(crate) html_url: Option<String>,
+}
+
+/// The `owner/repo` the update check asks about, taken from the crate's
+/// `repository` field so there is one source of truth.
+pub(crate) fn repository_slug() -> Option<String> {
+    parse_github_repo(REPOSITORY_URL)
 }
 
 /// Parse `owner/repo` out of a Cargo `repository` URL. Accepts forms like:
@@ -191,10 +201,10 @@ fn parse_github_repo(url: &str) -> Option<String> {
 }
 
 /// Fetch the latest release from GitHub using the GPUI HTTP client.
-async fn fetch_latest_release(
+pub(crate) async fn fetch_latest_release(
     client: Arc<dyn HttpClient>,
     repo: &str,
-) -> anyhow::Result<ReleaseInfo> {
+) -> anyhow::Result<Option<ReleaseInfo>> {
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
 
     let request = Request::builder()
@@ -209,6 +219,12 @@ async fn fetch_latest_release(
         .send(request)
         .await
         .context("Failed to send request to GitHub API")?;
+
+    // A repository with no releases answers 404 here. That is not a failed
+    // check: there is simply no newer version to offer.
+    if response.status().as_u16() == 404 {
+        return Ok(None);
+    }
 
     if !response.status().is_success() {
         anyhow::bail!("GitHub API returned status {}", response.status());
@@ -233,7 +249,7 @@ async fn fetch_latest_release(
 
     let html_url = json["html_url"].as_str().map(|s| s.to_string());
 
-    Ok(ReleaseInfo { version, html_url })
+    Ok(Some(ReleaseInfo { version, html_url }))
 }
 
 #[cfg(test)]
@@ -249,6 +265,11 @@ mod tests {
         assert!(Version::parse("0.1.0-rc1").unwrap() < Version::parse("0.1.0").unwrap());
         // Pre-releases order within the same base.
         assert!(Version::parse("0.1.0-rc1").unwrap() < Version::parse("0.1.0-rc2").unwrap());
+    }
+
+    #[test]
+    fn the_update_check_asks_this_forks_repository() {
+        assert_eq!(repository_slug().as_deref(), Some("mecoren/rgitui"));
     }
 
     #[test]

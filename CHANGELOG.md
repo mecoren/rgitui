@@ -86,6 +86,10 @@
   follows renames; a pull request's number on its branch, and *View PR* in
   the toolbar when the current branch has one; the pull request description
   starts from the repository's template.
+- **An About page.** *Settings → About* shows the version, the build channel
+  and the repository link, offers a manual *Check for Updates*, and lists the
+  release notes bundled with the app. The notes follow the interface
+  language: English or Simplified Chinese.
 
 ### Changed
 
@@ -175,6 +179,10 @@
 - **Five command palette commands** only showed a hint to use the sidebar.
 - **A large font size** pushed the Commit button out of reach.
 - ***Show Line Numbers in Diff*** did nothing.
+- **The update check asked the upstream project for releases,** and a
+  repository with none published was reported as a failed check. It now asks
+  this fork, and *no releases yet* is an answer rather than an error.
+  *About* offers the same check on demand.
 
 ## [0.6.0] - 2026-12-01
 

@@ -205,6 +205,7 @@ pub(super) enum SettingsSection {
     Ai,
     Auth,
     General,
+    About,
 }
 
 impl SettingsSection {
@@ -217,6 +218,7 @@ impl SettingsSection {
             Self::Ai => "ai",
             Self::Auth => "auth",
             Self::General => "general",
+            Self::About => "about",
         }
     }
 
@@ -227,6 +229,7 @@ impl SettingsSection {
             Self::Ai,
             Self::Auth,
             Self::General,
+            Self::About,
         ]
         .into_iter()
         .find(|section| section.id() == id)
@@ -485,6 +488,10 @@ pub struct SettingsView {
 
     /// The Accounts page's state.
     pub(super) accounts: super::accounts_section::AccountsState,
+
+    /// The About page's state: bundled release notes and the last manual
+    /// update check.
+    pub(super) about: super::about_section::AboutState,
 
     /// The Editor & Diff page's controls.
     pub(super) diff_page: super::diff_section::DiffPageState,
@@ -833,6 +840,7 @@ impl SettingsView {
             ai_model_picker_provider: None,
             pending_secret_save: None,
             accounts: super::accounts_section::AccountsState::new(cx),
+            about: super::about_section::AboutState::new(),
             diff_page: super::diff_section::DiffPageState::new(&settings, cx),
             max_recent_repos: settings.max_recent_repos,
             compactness: settings.compactness,
@@ -1411,7 +1419,7 @@ impl SettingsView {
         // The element id is derived from the section, not the label: a
         // localized label would give the same nav item a different id per
         // language and reset its interaction state on a language switch.
-        let sections: [(SettingsSection, IconName, SharedString); 5] = [
+        let sections: [(SettingsSection, IconName, SharedString); 6] = [
             (
                 SettingsSection::Theme,
                 IconName::Eye,
@@ -1436,6 +1444,11 @@ impl SettingsView {
                 SettingsSection::General,
                 IconName::Settings,
                 t!("settings.nav.general"),
+            ),
+            (
+                SettingsSection::About,
+                IconName::Info,
+                t!("settings.nav.about"),
             ),
         ];
 
@@ -2440,6 +2453,7 @@ impl SettingsView {
             SettingsSection::Ai => self.render_ai_section(cx).into_any_element(),
             SettingsSection::Auth => self.render_accounts_section(cx).into_any_element(),
             SettingsSection::General => self.render_general_section(cx).into_any_element(),
+            SettingsSection::About => self.render_about_section(cx).into_any_element(),
         };
         content_container = content_container.child(content);
 
@@ -2464,6 +2478,10 @@ impl SettingsView {
             SettingsSection::General => (
                 t!("settings.nav.general"),
                 t!("settings.general_page.description"),
+            ),
+            SettingsSection::About => (
+                t!("settings.nav.about"),
+                t!("settings.about_page.description"),
             ),
         };
 
@@ -2593,6 +2611,7 @@ mod tests {
             SettingsSection::Ai,
             SettingsSection::Auth,
             SettingsSection::General,
+            SettingsSection::About,
         ] {
             assert_eq!(SettingsSection::from_id(section.id()), Some(section));
         }

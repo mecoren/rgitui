@@ -10,7 +10,7 @@ mod operations;
 mod state;
 mod tabs;
 mod undo;
-mod update_checker;
+pub(crate) mod update_checker;
 mod workspaces;
 mod worktrees;
 

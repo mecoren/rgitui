@@ -20,7 +20,7 @@ default-members = ["crates/rgitui"]
 edition = "2021"
 publish = false
 license = "MIT"
-repository = "https://github.com/noahbclarkson/rgitui"
+repository = "https://github.com/mecoren/rgitui"
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
