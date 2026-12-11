@@ -31,6 +31,11 @@ pub enum ConfirmAction {
         path: String,
         branch: String,
     },
+    /// Close project tab `index`, the one named `name`.
+    CloseTab {
+        index: usize,
+        name: String,
+    },
 }
 
 /// Events emitted by the confirmation dialog.
@@ -140,6 +145,7 @@ impl ConfirmDialog {
     fn severity_icon(&self) -> IconName {
         match &self.action {
             Some(ConfirmAction::ForcePush) => IconName::AlertTriangle,
+            Some(ConfirmAction::CloseTab { .. }) => IconName::X,
             Some(_) => IconName::Trash,
             None => IconName::Check,
         }
@@ -173,6 +179,7 @@ impl ConfirmDialog {
             Some(ConfirmAction::WorktreeRemoveWithBranch { .. }) => {
                 t!("confirm.remove_worktree_branch")
             }
+            Some(ConfirmAction::CloseTab { .. }) => t!("confirm.close_tab"),
             None => t!("confirm.confirm"),
         }
     }
@@ -243,6 +250,10 @@ impl ConfirmDialog {
                     path = path,
                     branch = branch
                 ),
+            ),
+            ConfirmAction::CloseTab { name, .. } => (
+                t!("confirm.title.close_tab"),
+                t!("confirm.body.close_tab", name = name),
             ),
         }
     }

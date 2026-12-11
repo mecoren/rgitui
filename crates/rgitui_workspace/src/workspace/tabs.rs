@@ -1,14 +1,54 @@
 use anyhow::Result;
 use gpui::prelude::*;
-use gpui::Context;
+use gpui::{div, px, Context, IntoElement, SharedString, Window};
 use rgitui_git::GitProject;
 use rgitui_i18n::{msg, t};
 use rgitui_settings::{LayoutSettings, StoredWorkspace};
+use rgitui_theme::{rems_from_px, ActiveTheme, StyledExt, TypeSize};
 
 use crate::command_palette::CommandContext;
-use crate::ToastKind;
+use crate::{ConfirmAction, ToastKind};
 
 use super::{BottomPanelMode, ProjectTab, RightPanelMode, Workspace};
+
+/// A project tab in mid-drag: which tab is moving, and the label its ghost
+/// shows under the pointer.
+#[derive(Clone)]
+pub(super) struct TabDrag {
+    pub(super) index: usize,
+    pub(super) label: SharedString,
+}
+
+impl gpui::Render for TabDrag {
+    fn render(&mut self, _window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let colors = cx.colors();
+        div()
+            .h_flex()
+            .h(rems_from_px(30.))
+            .px(px(12.))
+            .bg(colors.tab_active_background)
+            .border_1()
+            .border_color(colors.border_variant)
+            .rounded_medium()
+            .text_size(rems_from_px(TypeSize::BODY))
+            .text_color(colors.text)
+            .child(self.label.clone())
+    }
+}
+
+/// The index the tab in front ends up at when the tab at `from` moves to
+/// `to`.
+fn active_after_move(active: usize, from: usize, to: usize) -> usize {
+    if active == from {
+        to
+    } else if from < active && active <= to {
+        active - 1
+    } else if to <= active && active < from {
+        active + 1
+    } else {
+        active
+    }
+}
 
 impl Workspace {
     /// Open a repository as a new tab.
@@ -399,6 +439,36 @@ impl Workspace {
         .detach();
     }
 
+    /// Closes tab `index`, asking first when the user turned that on.
+    pub fn request_close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        let ask = cx
+            .global::<rgitui_settings::SettingsState>()
+            .settings()
+            .confirm_close_tab;
+        let name = self.tabs.get(index).map(|tab| tab.name.clone());
+        if let (true, Some(name)) = (ask, name) {
+            self.dialogs.confirm_dialog.update(cx, |dialog, cx| {
+                dialog.show_visible(ConfirmAction::CloseTab { index, name }, cx);
+            });
+        } else {
+            self.close_tab(index, cx);
+        }
+    }
+
+    /// Moves the tab at `from` to `to`, the tab in front staying the one it
+    /// was.
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active_tab = active_after_move(self.active_tab, from, to);
+        self.mark_active_project(cx);
+        self.save_workspace_state(cx);
+        cx.notify();
+    }
+
     pub fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         log::info!("close_tab: index={}", index);
         if index < self.tabs.len() {
@@ -547,5 +617,28 @@ impl Workspace {
         } else {
             self.persist_workspace_snapshot(cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::active_after_move;
+
+    #[test]
+    fn the_tab_in_front_follows_a_move_of_its_own() {
+        assert_eq!(active_after_move(1, 1, 3), 3);
+        assert_eq!(active_after_move(3, 3, 0), 0);
+    }
+
+    #[test]
+    fn a_move_across_the_tab_in_front_shifts_its_index() {
+        assert_eq!(active_after_move(2, 0, 3), 1);
+        assert_eq!(active_after_move(2, 3, 0), 3);
+    }
+
+    #[test]
+    fn a_move_on_the_far_side_of_the_tab_in_front_leaves_its_index_alone() {
+        assert_eq!(active_after_move(3, 0, 2), 3);
+        assert_eq!(active_after_move(0, 2, 3), 0);
     }
 }

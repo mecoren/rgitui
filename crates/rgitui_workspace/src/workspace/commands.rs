@@ -497,7 +497,7 @@ impl Workspace {
             }
             CommandId::CloseTab => {
                 if !self.tabs.is_empty() {
-                    self.close_tab(self.active_tab, cx);
+                    self.request_close_tab(self.active_tab, cx);
                 }
             }
             CommandId::ShrinkDetailPanel => self.resize_detail_panel(-DETAIL_PANEL_STEP, cx),

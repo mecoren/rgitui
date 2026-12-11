@@ -3,8 +3,8 @@ use std::collections::HashMap;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, AnimationExt, AnyElement, App, Bounds, ClickEvent, CursorStyle, ElementId, Pixels,
-    ScrollHandle, SharedString, Window,
+    div, px, AnimationExt, AnyElement, App, Bounds, ClickEvent, CursorStyle, Div, ElementId,
+    Entity, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, Window,
 };
 use rgitui_theme::{
     motion, rems_from_px, ActiveTheme, Color, MotionDuration, MotionEasing, StyledExt, ThemeColors,
@@ -176,6 +176,11 @@ fn tab_label_color(active: bool, hovered: bool, colors: &ThemeColors) -> gpui::H
     }
 }
 
+/// Interactions the tab bar does not draw itself — being dragged, or
+/// accepting a drop — applied to the tab's element once it is built. Keeping
+/// them boxed lets a tab take any payload type without the bar knowing it.
+type ElementRefinement = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
+
 /// A single tab in a tab bar.
 #[derive(IntoElement)]
 pub struct Tab {
@@ -188,6 +193,8 @@ pub struct Tab {
     tooltip: Option<SharedString>,
     on_click: Option<crate::ClickHandler>,
     on_close: Option<crate::ClickHandler>,
+    drag: Option<ElementRefinement>,
+    drop: Option<ElementRefinement>,
 }
 
 impl Tab {
@@ -202,6 +209,8 @@ impl Tab {
             tooltip: None,
             on_click: None,
             on_close: None,
+            drag: None,
+            drop: None,
         }
     }
 
@@ -247,6 +256,30 @@ impl Tab {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_close = Some(Box::new(handler));
+        self
+    }
+
+    /// Makes the tab draggable: `value` travels with the drag and
+    /// `constructor` builds the view drawn under the pointer meanwhile.
+    pub fn on_drag<T, W>(
+        mut self,
+        value: T,
+        constructor: impl Fn(&T, Point<Pixels>, &mut Window, &mut App) -> Entity<W> + 'static,
+    ) -> Self
+    where
+        T: 'static,
+        W: 'static + Render,
+    {
+        self.drag = Some(Box::new(move |tab| tab.on_drag(value, constructor)));
+        self
+    }
+
+    /// Accepts a drop of a `T` dragged over this tab.
+    pub fn on_drop<T: 'static>(
+        mut self,
+        listener: impl Fn(&T, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.drop = Some(Box::new(move |tab| tab.on_drop(listener)));
         self
     }
 }
@@ -364,6 +397,13 @@ impl RenderOnce for Tab {
                     })
                     .child(close_btn),
             );
+        }
+
+        if let Some(drag) = self.drag {
+            tab = drag(tab);
+        }
+        if let Some(drop) = self.drop {
+            tab = drop(tab);
         }
 
         tab

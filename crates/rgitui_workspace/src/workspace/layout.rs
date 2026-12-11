@@ -13,6 +13,7 @@ use rgitui_ui::{
 use crate::keymap;
 use crate::{CommandId, PanelToggles, RunningOperation, StatusBar, TitleBar, ToastKind};
 
+use super::tabs::TabDrag;
 use super::{
     BottomPanelMode, CommitInputResize, DetailPanelResize, DiffViewerResize, FocusedPanel,
     RightPanelMode, SidebarResize, ViewAvailability, Workspace,
@@ -638,6 +639,10 @@ impl Render for Workspace {
             let tab_name: SharedString = tab.name.clone().into();
             let ws = workspace_handle.clone();
             let ws_close = workspace_handle.clone();
+            let drag = TabDrag {
+                index: i,
+                label: tab_name.clone(),
+            };
             tab_bar = tab_bar.tab(
                 Tab::new(
                     ElementId::NamedInteger("project-tab".into(), i as u64),
@@ -659,10 +664,17 @@ impl Render for Workspace {
                 .on_close(move |_event, _window, cx| {
                     ws_close
                         .update(cx, |ws, cx| {
-                            ws.close_tab(i, cx);
+                            ws.request_close_tab(i, cx);
                         })
                         .ok();
-                }),
+                })
+                // Dragging the tab over another one moves it there.
+                .on_drag(drag, |value, _offset, _window, cx| {
+                    cx.new(|_| value.clone())
+                })
+                .on_drop(cx.listener(move |this, drag: &TabDrag, _window, cx| {
+                    this.move_tab(drag.index, i, cx);
+                })),
             );
         }
         tab_bar = tab_bar.active(self.active_tab);

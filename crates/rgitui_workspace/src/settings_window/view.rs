@@ -502,6 +502,7 @@ pub struct SettingsView {
     auto_fetch_interval: AutoFetchInterval,
     pull_local_changes: PullLocalChanges,
     confirm_destructive_operations: bool,
+    confirm_close_tab: bool,
     auto_check_updates: bool,
     watch_all_worktrees: bool,
     terminal_command_editor: Entity<TextInput>,
@@ -844,6 +845,7 @@ impl SettingsView {
             auto_fetch_select,
             pull_local_changes: settings.pull_local_changes,
             confirm_destructive_operations: settings.confirm_destructive_operations,
+            confirm_close_tab: settings.confirm_close_tab,
             auto_check_updates: settings.auto_check_updates,
             watch_all_worktrees: settings.watch_all_worktrees,
             terminal_command_editor,
@@ -889,6 +891,7 @@ impl SettingsView {
             self.auto_fetch_interval = s.auto_fetch_interval;
             self.pull_local_changes = s.pull_local_changes;
             self.confirm_destructive_operations = s.confirm_destructive_operations;
+            self.confirm_close_tab = s.confirm_close_tab;
             self.auto_check_updates = s.auto_check_updates;
             self.watch_all_worktrees = s.watch_all_worktrees;
             self.feedback_generation = self.feedback_generation.wrapping_add(1);
@@ -1092,6 +1095,7 @@ impl SettingsView {
             state.settings_mut().pull_local_changes = self.pull_local_changes;
             state.settings_mut().confirm_destructive_operations =
                 self.confirm_destructive_operations;
+            state.settings_mut().confirm_close_tab = self.confirm_close_tab;
             state.settings_mut().auto_check_updates = self.auto_check_updates;
             state.settings_mut().watch_all_worktrees = self.watch_all_worktrees;
             state.settings_mut().terminal_command = terminal_command.trim().to_string();
@@ -1886,6 +1890,46 @@ impl SettingsView {
                 ),
         );
         section = section.child(confirm_card);
+
+        // Confirm closing project tabs card
+        let confirm_close_tab = self.confirm_close_tab;
+        let mut confirm_tab_card = Self::setting_card(cx);
+        confirm_tab_card = confirm_tab_card.child(
+            div()
+                .h_flex()
+                .w_full()
+                .items_center()
+                .child(
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(Label::new(t!("settings.confirm_close_tab.title")).title())
+                        .child(
+                            Label::new(t!("settings.confirm_close_tab.description"))
+                                .caption()
+                                .color(Color::Muted),
+                        ),
+                )
+                .child(
+                    Checkbox::new(
+                        "confirm-close-tab-toggle",
+                        if confirm_close_tab {
+                            CheckState::Checked
+                        } else {
+                            CheckState::Unchecked
+                        },
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.confirm_close_tab = !this.confirm_close_tab;
+                            this.save_settings(cx);
+                        },
+                    )),
+                ),
+        );
+        section = section.child(confirm_tab_card);
 
         // Auto-check updates card
         let auto_check_updates = self.auto_check_updates;

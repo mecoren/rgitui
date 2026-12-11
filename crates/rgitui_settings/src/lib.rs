@@ -542,6 +542,10 @@ pub struct AppSettings {
     pub pull_local_changes: PullLocalChanges,
     #[serde(default = "default_confirm_destructive")]
     pub confirm_destructive_operations: bool,
+    /// Ask before closing a project tab. Off by default: closing a tab only
+    /// stops showing the repository, it changes nothing in it.
+    #[serde(default)]
+    pub confirm_close_tab: bool,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
     /// Timestamp of the most recent successful GitHub release check. Used to
@@ -1473,6 +1477,7 @@ impl Default for AppSettings {
             auto_fetch_interval: AutoFetchInterval::default(),
             pull_local_changes: PullLocalChanges::default(),
             confirm_destructive_operations: default_confirm_destructive(),
+            confirm_close_tab: false,
             auto_check_updates: default_auto_check_updates(),
             last_update_check_at: None,
             commit_limit: default_commit_limit(),

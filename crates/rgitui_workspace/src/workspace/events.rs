@@ -886,6 +886,7 @@ pub(super) fn subscribe_confirm_dialog(
                             });
                             update_sidebar_for_active_worktree(this, cx);
                         }
+                        ConfirmAction::CloseTab { index, .. } => this.close_tab(*index, cx),
                     }
                 }
             }
