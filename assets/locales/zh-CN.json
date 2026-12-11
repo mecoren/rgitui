@@ -1863,6 +1863,7 @@
     "time.weeks_short": "{count} 周前",
     "time.years.other": "{count} 年前",
     "time.years_short": "{count} 年前",
+    "title_bar.branch.commit_count.tooltip": "该分支的提交总数：{count}",
     "title_bar.branch.tooltip": "位于 {branch}。点击切换分支。",
     "title_bar.commands": "命令",
     "title_bar.detached": "（已分离）",

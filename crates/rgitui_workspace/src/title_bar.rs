@@ -52,6 +52,9 @@ pub struct TitleBar {
     workspace_name: Option<SharedString>,
     repo_name: Option<SharedString>,
     branch_name: Option<SharedString>,
+    /// How many commits the checked-out branch has, shown after its name once
+    /// the deferred graph pass has counted them.
+    commit_count: Option<usize>,
     has_changes: bool,
     head_detached: bool,
     repo_state_label: Option<SharedString>,
@@ -88,6 +91,7 @@ impl TitleBar {
             workspace_name: None,
             repo_name: None,
             branch_name: None,
+            commit_count: None,
             has_changes: false,
             head_detached: false,
             repo_state_label: None,
@@ -172,6 +176,12 @@ impl TitleBar {
 
     pub fn has_changes(mut self, has_changes: bool) -> Self {
         self.has_changes = has_changes;
+        self
+    }
+
+    /// How many commits the checked-out branch has, next to its name.
+    pub fn commit_count(mut self, count: Option<usize>) -> Self {
+        self.commit_count = count;
         self
     }
 
@@ -670,6 +680,25 @@ impl RenderOnce for TitleBar {
                     self.on_branch_click,
                     &colors,
                 )));
+            // The checked-out branch's commit count, outside the pill: a fact
+            // about the branch rather than part of the control that switches
+            // it.
+            if let Some(count) = self.commit_count {
+                identity = identity.child(
+                    div()
+                        .id("title-branch-commit-count")
+                        .flex_shrink_0()
+                        .tooltip(Tooltip::text(t!(
+                            "title_bar.branch.commit_count.tooltip",
+                            count = count
+                        )))
+                        .child(
+                            Label::new(SharedString::from(count.to_string()))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                );
+            }
         }
 
         if let Some(state_label) = self.repo_state_label {

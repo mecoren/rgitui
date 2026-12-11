@@ -1953,6 +1953,7 @@ english_messages! {
     "time.years.one" => "{count} year ago",
     "time.years.other" => "{count} years ago",
     "time.years_short" => "{count}y ago",
+    "title_bar.branch.commit_count.tooltip" => "Commits on this branch: {count}",
     "title_bar.branch.tooltip" => "On {branch}. Click to switch branches.",
     "title_bar.commands" => "Commands",
     "title_bar.detached" => "(detached)",

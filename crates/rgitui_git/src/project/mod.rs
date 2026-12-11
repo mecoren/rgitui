@@ -422,6 +422,10 @@ pub struct GitProject {
     /// Each worktree's commits ahead of and behind the trunk, by path, with
     /// the HEAD they were counted at. Filled in by the deferred graph pass.
     worktree_divergence: std::collections::HashMap<PathBuf, (git2::Oid, usize, usize)>,
+    /// Commits reachable from HEAD, and the commit they were counted at.
+    /// Filled in by the deferred graph pass, which is what lets the title bar
+    /// show how many commits the checked-out branch has.
+    head_commit_count: Option<(git2::Oid, usize)>,
     /// Current Git user name and email, read from repo config then global
     /// config. The email drives "My Branches" / "My Commits" filtering; both
     /// are shown in the commit panel.
@@ -511,6 +515,7 @@ impl GitProject {
             cancellable_operations: std::collections::HashMap::new(),
             default_branch: None,
             worktree_divergence: std::collections::HashMap::new(),
+            head_commit_count: None,
             current_user_name: None,
             current_user_email: None,
             global_user_name: None,
@@ -951,6 +956,14 @@ impl GitProject {
         self.recent_commits.iter().find(|commit| commit.oid == head)
     }
 
+    /// Commits reachable from HEAD: how many commits the checked-out branch
+    /// has. Counted by the deferred graph pass, so this is `None` until that
+    /// pass has run at the commit HEAD is on.
+    pub fn head_commit_count(&self) -> Option<usize> {
+        let (counted_at, count) = self.head_commit_count?;
+        (self.head_oid() == Some(counted_at)).then_some(count)
+    }
+
     /// Tell the watcher which linked worktree the UI is inspecting so it is
     /// watched and fingerprinted regardless of the `watch_all_worktrees`
     /// setting. Pass `None` when the user leaves worktree inspection.
@@ -1374,6 +1387,7 @@ impl GitProject {
         let caches = self.refresh_caches.clone();
         let branch_tips: Vec<BranchTip> = self.branches.iter().map(BranchTip::of).collect();
         let trunk = trunk_tip(&self.branches);
+        let head_oid = self.head_oid();
         let worktree_heads: Vec<(PathBuf, git2::Oid)> = self
             .worktrees
             .iter()
@@ -1384,12 +1398,12 @@ impl GitProject {
         let work = self.track_background_work();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let _work = work;
-            let (computed, merged, divergence) = cx
+            let (computed, merged, divergence, head_count) = cx
                 .background_executor()
                 .spawn(async move {
                     let repo = match git2::Repository::open(&repo_path) {
                         Ok(r) => r,
-                        Err(_) => return (Vec::new(), Vec::new(), Vec::new()),
+                        Err(_) => return (Vec::new(), Vec::new(), Vec::new(), None),
                     };
 
                     let ahead_behind =
@@ -1405,15 +1419,17 @@ impl GitProject {
                             )
                         })
                         .unwrap_or_default();
-                    (ahead_behind, merged, divergence)
+                    let head_count = commit_count_cached(&repo_path, head_oid, &caches);
+                    (ahead_behind, merged, divergence, head_count)
                 })
                 .await;
 
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
                     // Nothing to apply: the repository would not open, or it
-                    // has no branches. Retrying would not change that.
-                    if computed.is_empty() && merged.is_empty() {
+                    // has no branches and no counted HEAD. Retrying would not
+                    // change that.
+                    if computed.is_empty() && merged.is_empty() && head_count.is_none() {
                         return;
                     }
 
@@ -1443,6 +1459,7 @@ impl GitProject {
                         .into_iter()
                         .map(|(path, head, ahead, behind)| (path, (head, ahead, behind)))
                         .collect();
+                    this.head_commit_count = head_count;
                     // Update ahead/behind values in place
                     for (name, local_oid, _upstream_oid, ahead, behind) in computed {
                         if let Some(branch) = this
@@ -1671,6 +1688,41 @@ fn ahead_behind_cached(
             .insert((*tip, *upstream), (*ahead, *behind));
     }
     computed
+}
+
+/// Commits reachable from `head`, with the commit they belong to: the length
+/// of the checked-out branch's history.
+///
+/// git counts these rather than libgit2, for the reason ahead/behind is asked
+/// of git too: `git rev-list --count` reads `.git/objects/info/commit-graph`,
+/// where a libgit2 walk parses every commit object. An answer is remembered by
+/// the commit it counted, and commits never change, so a refresh in which HEAD
+/// did not move asks git nothing at all.
+fn commit_count_cached(
+    repo_path: &Path,
+    head: Option<git2::Oid>,
+    caches: &refresh::RefreshCaches,
+) -> Option<(git2::Oid, usize)> {
+    let head = head?;
+    if let Some(&count) = caches.graph_answers().counts.get(&head) {
+        return Some((head, count));
+    }
+    let output = git_command()
+        .current_dir(repo_path)
+        .args(["rev-list", "--count", &head.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let count: usize = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .ok()?;
+    let mut answers = caches.graph_answers();
+    answers.bound();
+    answers.counts.insert(head, count);
+    Some((head, count))
 }
 
 /// Keeps graph-derived branch state that the incoming snapshot did not compute.
@@ -2581,5 +2633,26 @@ mod tests {
     fn normalize_device_namespace_prefix_unchanged() {
         let path = PathBuf::from(r"\\.\C:\Users\user\repo");
         assert_eq!(normalize_repo_path(path.clone()), path);
+    }
+
+    #[test]
+    fn the_head_commit_count_counts_the_whole_history_and_remembers_it() {
+        let repo = TempRepo::with_commits(3);
+        let head = repo.repo().head().ok().and_then(|head| head.target());
+        let caches = crate::project::refresh::RefreshCaches::default();
+        assert_eq!(
+            super::commit_count_cached(repo.path(), head, &caches),
+            head.map(|oid| (oid, 3)),
+            "three commits, the third reachable from the first two"
+        );
+
+        // A commit's count never changes, so the remembered answer is used
+        // instead of walking the history again.
+        let head = head.expect("HEAD points at a commit");
+        caches.graph_answers().counts.insert(head, 99);
+        assert_eq!(
+            super::commit_count_cached(repo.path(), Some(head), &caches),
+            Some((head, 99))
+        );
     }
 }

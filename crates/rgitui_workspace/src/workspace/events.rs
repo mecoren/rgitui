@@ -1113,6 +1113,10 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                 // staging operation, so the toolbar would spend most of its
                 // life labelled with a branch the user is not on.
                 update_toolbar_for_active_worktree(this, cx);
+                // The title bar shows the checked-out branch's commit count,
+                // which this pass computes; without a repaint it would stay
+                // blank until something else redrew the window.
+                cx.notify();
             }
             GitProjectEvent::WorktreePatchApplied {
                 label,

@@ -546,6 +546,14 @@ impl Render for Workspace {
                 project.status().unstaged.len(),
             ),
         };
+        // How many commits the checked-out branch has, for the pill in the
+        // title bar. It belongs to the main checkout's HEAD, so an inspected
+        // worktree leaves the pill without one rather than borrowing another
+        // checkout's number.
+        let head_commit_count = match inspected {
+            Some(_) => None,
+            None => project.head_commit_count(),
+        };
         // Built from the live snapshot rather than from what was captured when
         // the worktree was clicked, so switching branches inside the inspected
         // worktree updates the banner instead of freezing the old branch there.
@@ -935,6 +943,7 @@ impl Render for Workspace {
         let title_bar = {
             let title = TitleBar::new(repo_name.clone(), branch_name.clone())
                 .has_changes(has_changes)
+                .commit_count(head_commit_count)
                 .head_detached(head_detached)
                 .identity(
                     identity.0,

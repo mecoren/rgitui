@@ -107,14 +107,17 @@ struct HistoryRecord {
     saved: Option<(u64, usize, bool)>,
 }
 
-/// Merged and ahead/behind answers by the commits they were measured between.
-/// Commits never change, so an answer for a pair holds forever.
+/// Merged, ahead/behind and commit-count answers by the commits they were
+/// measured from. Commits never change, so an answer for a commit holds
+/// forever.
 #[derive(Default)]
 pub(super) struct GraphAnswers {
     /// `(branch tip, target tip)` → whether the branch tip is an ancestor.
     pub merged: HashMap<(git2::Oid, git2::Oid), bool>,
     /// `(local tip, upstream tip)` → `(ahead, behind)`.
     pub ahead_behind: HashMap<(git2::Oid, git2::Oid), (usize, usize)>,
+    /// `commit` → commits reachable from it.
+    pub counts: HashMap<git2::Oid, usize>,
 }
 
 impl GraphAnswers {
@@ -124,6 +127,9 @@ impl GraphAnswers {
         }
         if self.ahead_behind.len() > MAX_GRAPH_ANSWERS {
             self.ahead_behind.clear();
+        }
+        if self.counts.len() > MAX_GRAPH_ANSWERS {
+            self.counts.clear();
         }
     }
 }
