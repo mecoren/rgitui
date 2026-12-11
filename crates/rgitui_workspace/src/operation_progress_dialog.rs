@@ -123,17 +123,27 @@ impl OperationProgressDialog {
             )
     }
 
+    /// The box an operation's output is shown in: the Markdown code block's
+    /// surface, so git's raw text reads as data and follows the theme.
+    fn output_code_block(cx: &App) -> gpui::Div {
+        let colors = cx.colors();
+        div()
+            .v_flex()
+            .gap(px(2.))
+            .px_3()
+            .py_2()
+            .rounded_medium()
+            .border_1()
+            .border_color(colors.border_variant)
+            .bg(colors.editor_background)
+    }
+
     /// Git's latest line per phase, in the code font. This is the only view of
     /// what git is doing while it runs; once it finishes the dialog closes and
     /// the outcome is reported as usual.
     fn render_output(progress: &NetworkProgress, cx: &App) -> impl IntoElement {
         let lines = progress.lines();
-        let mut block = div()
-            .v_flex()
-            .gap(px(2.))
-            .p_2()
-            .rounded_medium()
-            .bg(cx.colors().editor_background);
+        let mut block = Self::output_code_block(cx);
         if lines.is_empty() {
             block = block.child(
                 Label::new(t!("operation_progress.waiting"))
@@ -165,12 +175,7 @@ impl OperationProgressDialog {
     /// corner card shows.
     fn render_finished_output(output: &Message, cx: &App) -> impl IntoElement {
         let text = output.translated();
-        let mut block = div()
-            .v_flex()
-            .gap(px(2.))
-            .p_2()
-            .rounded_medium()
-            .bg(cx.colors().editor_background);
+        let mut block = Self::output_code_block(cx);
         for line in output_lines(&text) {
             block = block.child(
                 div()
