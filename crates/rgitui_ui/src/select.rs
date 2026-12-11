@@ -25,6 +25,16 @@ use crate::{EnterFrom, Icon, IconName, IconSize, Label, LabelSize, MotionExt, Sc
 /// How long typed letters keep building one type-ahead prefix.
 const TYPE_AHEAD_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Tallest the open menu grows before it scrolls, as Argus caps its listbox.
+const MENU_MAX_HEIGHT: f32 = 280.;
+/// Inset of the rows from the menu's edge.
+const MENU_PADDING: f32 = 4.;
+/// Height of one option row.
+const ITEM_HEIGHT: f32 = 32.;
+/// Room the overlaid scrollbar takes on the right while the list scrolls,
+/// so a row never runs under the thumb.
+const SCROLLBAR_GUTTER: f32 = 10.;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectOption {
     pub id: SharedString,
@@ -370,7 +380,7 @@ impl Select {
 }
 
 impl Render for Select {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.colors().clone();
         let label = self.trigger_label();
         let is_placeholder = self.selected.is_none();
@@ -473,16 +483,33 @@ impl Render for Select {
         }
 
         let trigger = self.trigger_bounds.get();
+        // The rows scale with the UI font size, so whether the list scrolls has
+        // to be measured, not counted in options.
+        let scrolls = rems_from_px(ITEM_HEIGHT).to_pixels(window.rem_size())
+            * self.options.len() as f32
+            + px(MENU_PADDING * 2.)
+            > px(MENU_MAX_HEIGHT);
         let mut menu = div()
             .id("select-menu")
             .flex()
             .flex_col()
+            // The list lies over the page, not in it: it takes the pointer and
+            // the wheel from what is behind, as Argus's listbox does, so the
+            // settings page no longer scrolls along with the open dropdown.
+            .occlude()
             .min_w(trigger.size.width)
-            .max_h(px(280.))
+            .max_h(px(MENU_MAX_HEIGHT))
             .overflow_y_scroll()
             .track_scroll(&self.menu_scroll)
-            .p_1()
+            .p(px(MENU_PADDING))
+            // Keep the rows clear of the bar while the list scrolls, the way
+            // Argus keeps its scrollbar gutter.
+            .when(scrolls, |el| el.pr(px(MENU_PADDING + SCROLLBAR_GUTTER)))
             .elevation_2(cx)
+            // GPUI hands a wheel event to every scroll container under the
+            // pointer and the list handles it first; stopping it here keeps the
+            // page still. A list that fits lets the wheel through.
+            .when(scrolls, |el| el.on_scroll(|_, _, cx| cx.stop_propagation()))
             // A press anywhere else closes the menu. A press on the trigger is
             // left to the trigger, whose click toggles it shut.
             .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -506,7 +533,11 @@ impl Render for Select {
                 .flex_row()
                 .items_center()
                 .gap(px(6.))
-                .h(rems_from_px(32.))
+                .h(rems_from_px(ITEM_HEIGHT))
+                // The menu caps its height; without this every row shrinks to
+                // fit, and a long list squeezes to unreadable 18px rows
+                // instead of scrolling. Argus keeps the 32px rows.
+                .flex_shrink_0()
                 .px(px(12.))
                 .rounded(Radius::SMALL)
                 .when(is_highlighted && !disabled, |el| {
@@ -556,12 +587,13 @@ impl Render for Select {
                 if !is_highlighted {
                     row = row.hover(|style| style.bg(colors.ghost_element_hover));
                 }
-                row = row.cursor_pointer().on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
+                row = row
+                    .active(|style| style.bg(colors.ghost_element_active))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.commit(index, cx);
-                    },
-                ));
+                    }));
             }
 
             menu = menu.child(row);
@@ -682,7 +714,7 @@ mod tests {
     }
 
     mod headless {
-        use gpui::Entity;
+        use gpui::{Entity, Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase};
         use rgitui_test_support::ViewTest;
 
         use super::*;
@@ -734,6 +766,92 @@ mod tests {
             view.read(|host, cx| {
                 assert!(!host.select.read(cx).is_open());
                 assert_eq!(host.dismissed, 1);
+            });
+        }
+
+        /// A page with the select on it and room to scroll, as the settings
+        /// page is.
+        struct ScrollPage {
+            select: Entity<Select>,
+            page_scroll: ScrollHandle,
+        }
+
+        impl ScrollPage {
+            fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+                let select = cx.new(|cx| {
+                    let mut select = Select::new("select", cx);
+                    select.set_full_width(true, cx);
+                    select.set_options(
+                        (0..12)
+                            .map(|index| {
+                                let name = SharedString::from(format!("option-{index}"));
+                                SelectOption::new(name.clone(), name)
+                            })
+                            .collect(),
+                        cx,
+                    );
+                    select
+                });
+                Self {
+                    select,
+                    page_scroll: ScrollHandle::new(),
+                }
+            }
+        }
+
+        impl Render for ScrollPage {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("scroll-page")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.page_scroll)
+                    .child(div().w_full().h(px(80.)))
+                    .child(self.select.clone())
+                    .child(div().w_full().h(px(2000.)))
+            }
+        }
+
+        /// The open list lies over the page. gpui hands a wheel event to every
+        /// scroll container under the pointer, so the settings page used to
+        /// scroll along with the dropdown; the list now takes the wheel alone.
+        #[test]
+        fn wheeling_the_open_list_leaves_the_page_under_it_still() {
+            let mut view = ViewTest::open(ScrollPage::new);
+            view.update(|page, _, cx| {
+                page.select.update(cx, |select, cx| select.toggle(cx));
+            });
+
+            let (menu, max_offset) = view.read(|page, cx| {
+                let select = page.select.read(cx);
+                (select.menu_scroll.bounds(), select.menu_scroll.max_offset())
+            });
+            let row =
+                rems_from_px(ITEM_HEIGHT).to_pixels(view.update(|_, window, _| window.rem_size()));
+            assert_eq!(
+                menu.size.height + max_offset.y,
+                row * 12. + px(MENU_PADDING * 2.),
+                "rows keep their height instead of shrinking to fit the menu"
+            );
+            assert!(menu.size.height > px(0.), "the open menu is laid out");
+            view.simulate_event(ScrollEvent {
+                position: menu.center(),
+                delta: ScrollDelta::Lines(point(0., -3.)),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::default(),
+                source: ScrollSource::Pointer,
+            });
+
+            view.read(|page, cx| {
+                assert_eq!(
+                    page.page_scroll.offset().y,
+                    px(0.),
+                    "the page under the menu must not scroll"
+                );
+                assert!(
+                    page.select.read(cx).menu_scroll.offset().y < px(0.),
+                    "the list itself scrolls"
+                );
             });
         }
     }
