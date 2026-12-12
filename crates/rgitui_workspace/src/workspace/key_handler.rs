@@ -46,6 +46,7 @@ impl Workspace {
             || self.dialogs.tag_dialog.read(cx).is_visible()
             || self.dialogs.worktree_dialog.read(cx).is_visible()
             || self.dialogs.rename_dialog.read(cx).is_visible()
+            || self.dialogs.remote_dialog.read(cx).is_visible()
             || self.overlays.repo_opener.read(cx).is_visible()
             || self.dialogs.confirm_dialog.read(cx).is_visible()
             || self.dialogs.identity_dialog.read(cx).is_visible()

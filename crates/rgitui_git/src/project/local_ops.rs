@@ -3029,10 +3029,82 @@ impl GitProject {
         })
     }
 
+    /// Point an existing remote at a new URL.
+    ///
+    /// `push_url` replaces the remote's separate push URL; `None` clears it, so
+    /// pushes go back to the fetch URL. The remote keeps its name, and its
+    /// remote-tracking branches keep pointing at the same refs.
+    pub fn set_remote_url(
+        &mut self,
+        name: &str,
+        url: &str,
+        push_url: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        log::info!("set_remote_url: name={}", name);
+        let name = name.to_string();
+        let url = url.to_string();
+        let push_url = push_url.map(str::to_string);
+        let branch_name = self.head_branch.clone();
+        let operation_id = self.begin_operation(
+            GitOperationKind::EditRemote,
+            msg!("git.set_remote_url.running", remote = &name),
+            Some(name.clone()),
+            branch_name.clone(),
+            cx,
+        );
+        let repo_path = self.repo_path.clone();
+        let refresh = self.operation_refresh(&self.repo_path);
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let repo = Repository::open(&repo_path)?;
+                    repo.remote_set_url(&name, &url)?;
+                    repo.remote_set_pushurl(&name, push_url.as_deref())?;
+                    let data = refresh.gather()?;
+                    Ok::<_, anyhow::Error>((data, name))
+                })
+                .await;
+            cx.update(|cx| {
+                this.update(cx, |this, cx| {
+                    match result {
+                        Ok((data, name)) => {
+                            this.apply_operation_refresh(data, cx);
+                            this.complete_op(
+                                operation_id,
+                                GitOperationKind::EditRemote,
+                                msg!("git.set_remote_url.done", remote = &name),
+                                (
+                                    Some(msg!("git.set_remote_url.detail")),
+                                    Some(name.clone()),
+                                    branch_name.clone(),
+                                ),
+                                cx,
+                            );
+                            cx.emit(GitProjectEvent::RefsChanged);
+                            cx.notify();
+                        }
+                        Err(e) => {
+                            this.fail_op(
+                                operation_id,
+                                GitOperationKind::EditRemote,
+                                msg!("git.set_remote_url.failed"),
+                                error_message(&e),
+                                (None, branch_name.clone(), false),
+                                cx,
+                            );
+                        }
+                    }
+                    Ok(())
+                })
+            })?
+        })
+    }
+
     // ============================================================================
     // Clone Operations
     // ============================================================================
-
     /// Clone a repository from a URL to a local path.
     pub fn clone_repo(
         &mut self,

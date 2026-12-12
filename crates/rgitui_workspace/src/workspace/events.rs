@@ -22,11 +22,12 @@ use crate::{
     ConfirmAction, ConfirmDialog, ConfirmDialogEvent, CreatePrDialog, CreatePrDialogEvent,
     DetailPanel, DetailPanelEvent, FileHistoryView, FileHistoryViewEvent, GlobalSearchView,
     GlobalSearchViewEvent, IdentityDialog, IdentityDialogEvent, InteractiveRebase,
-    InteractiveRebaseEvent, ReflogView, ReflogViewEvent, RenameDialog, RenameDialogEvent,
-    RepoCloneDialog, RepoCloneEvent, RepoOpener, RepoOpenerEvent, ShortcutsHelp,
-    ShortcutsHelpEvent, Sidebar, SidebarEvent, StashBranchDialog, StashBranchDialogEvent,
-    StashSaveDialog, StashSaveDialogEvent, SubmoduleView, SubmoduleViewEvent, TagDialog,
-    TagDialogEvent, ToastKind, Toolbar, ToolbarEvent, WorktreeDialog, WorktreeDialogEvent,
+    InteractiveRebaseEvent, ReflogView, ReflogViewEvent, RemoteDialog, RemoteDialogEvent,
+    RenameDialog, RenameDialogEvent, RepoCloneDialog, RepoCloneEvent, RepoOpener, RepoOpenerEvent,
+    ShortcutsHelp, ShortcutsHelpEvent, Sidebar, SidebarEvent, StashBranchDialog,
+    StashBranchDialogEvent, StashSaveDialog, StashSaveDialogEvent, SubmoduleView,
+    SubmoduleViewEvent, TagDialog, TagDialogEvent, ToastKind, Toolbar, ToolbarEvent,
+    WorktreeDialog, WorktreeDialogEvent,
 };
 
 use super::{
@@ -668,6 +669,36 @@ pub(super) fn subscribe_rename_dialog(
     .detach();
 }
 
+pub(super) fn subscribe_remote_dialog(
+    cx: &mut Context<Workspace>,
+    remote_dialog: &Entity<RemoteDialog>,
+) {
+    cx.subscribe(
+        remote_dialog,
+        |this, _rd, event: &RemoteDialogEvent, cx| match event {
+            RemoteDialogEvent::Save {
+                name,
+                url,
+                push_url,
+            } => {
+                if let Some(tab) = this.tabs.get(this.active_tab) {
+                    let project = tab.project.clone();
+                    let name = name.clone();
+                    let url = url.clone();
+                    let push_url = push_url.clone();
+                    // Reports its own outcome when it finishes.
+                    project.update(cx, |proj, cx| {
+                        proj.set_remote_url(&name, &url, push_url.as_deref(), cx)
+                            .detach();
+                    });
+                }
+            }
+            RemoteDialogEvent::Dismissed => {}
+        },
+    )
+    .detach();
+}
+
 pub(super) fn subscribe_confirm_dialog(
     cx: &mut Context<Workspace>,
     confirm_dialog: &Entity<ConfirmDialog>,
@@ -685,6 +716,14 @@ pub(super) fn subscribe_confirm_dialog(
                             project.update(cx, |proj, cx| {
                                 proj.discard_changes_at(&[path_buf], &worktree_path, cx)
                                     .detach();
+                            });
+                        }
+                        ConfirmAction::DiscardDir { paths, .. } => {
+                            let paths: Vec<std::path::PathBuf> =
+                                paths.iter().map(std::path::PathBuf::from).collect();
+                            let worktree_path = this.effective_worktree_path(cx);
+                            project.update(cx, |proj, cx| {
+                                proj.discard_changes_at(&paths, &worktree_path, cx).detach();
                             });
                         }
                         ConfirmAction::ForcePush => {
@@ -1678,6 +1717,22 @@ pub(super) fn subscribe_sidebar(
                         .detach();
                 });
             }
+            SidebarEvent::StageDir { paths } => {
+                let paths: Vec<std::path::PathBuf> =
+                    paths.iter().map(std::path::PathBuf::from).collect();
+                let worktree_path = this.effective_worktree_path(cx);
+                project.update(cx, |proj, cx| {
+                    proj.stage_files_at(&paths, &worktree_path, cx).detach();
+                });
+            }
+            SidebarEvent::UnstageDir { paths } => {
+                let paths: Vec<std::path::PathBuf> =
+                    paths.iter().map(std::path::PathBuf::from).collect();
+                let worktree_path = this.effective_worktree_path(cx);
+                project.update(cx, |proj, cx| {
+                    proj.unstage_files_at(&paths, &worktree_path, cx).detach();
+                });
+            }
             SidebarEvent::StageAll => {
                 let worktree_path = this.effective_worktree_path(cx);
                 project.update(cx, |proj, cx| {
@@ -1719,6 +1774,21 @@ pub(super) fn subscribe_sidebar(
                     proj.push_at(&name, false, &worktree_path, cx).detach();
                 });
             }
+            SidebarEvent::RemoteEdit(name) => {
+                let name = name.clone();
+                let remote = project
+                    .read(cx)
+                    .remotes()
+                    .iter()
+                    .find(|remote| remote.name == name)
+                    .cloned();
+                if let Some(remote) = remote {
+                    let url = remote.url.clone().unwrap_or_default();
+                    this.dialogs.remote_dialog.update(cx, |dialog, cx| {
+                        dialog.show_visible(remote.name.clone(), url, remote.push_url.clone(), cx);
+                    });
+                }
+            }
             SidebarEvent::RemoteRemove(name) => {
                 let name = name.clone();
                 this.dialogs.confirm_dialog.update(cx, |cd, cx| {
@@ -1729,6 +1799,13 @@ pub(super) fn subscribe_sidebar(
                 let path = path.clone();
                 this.dialogs.confirm_dialog.update(cx, |cd, cx| {
                     cd.show_visible(ConfirmAction::DiscardFile(path), cx);
+                });
+            }
+            SidebarEvent::DiscardDir { dir, paths } => {
+                let dir = dir.clone();
+                let paths = paths.clone();
+                this.dialogs.confirm_dialog.update(cx, |cd, cx| {
+                    cd.show_visible(ConfirmAction::DiscardDir { dir, paths }, cx);
                 });
             }
             SidebarEvent::StashSelected(index) => {

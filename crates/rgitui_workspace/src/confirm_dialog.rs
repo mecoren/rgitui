@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{div, ClickEvent, Context, EventEmitter, FocusHandle, Render, SharedString, Window};
 use rgitui_git::RepoState;
-use rgitui_i18n::{t, Message};
+use rgitui_i18n::{t, tp, Message};
 use rgitui_theme::Color;
 use rgitui_ui::{Button, ButtonSize, ButtonStyle, IconName, Label, LabelSize, TintColor};
 
@@ -12,6 +12,12 @@ use crate::CommandId;
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfirmAction {
     DiscardFile(String),
+    /// Discard every change under a directory row: `dir` names the folder and
+    /// `paths` are the files the row's badge counted.
+    DiscardDir {
+        dir: String,
+        paths: Vec<String>,
+    },
     DiscardAll,
     CleanUntracked,
     ForcePush,
@@ -128,6 +134,7 @@ impl ConfirmDialog {
             &self.action,
             Some(
                 ConfirmAction::DiscardFile(_)
+                    | ConfirmAction::DiscardDir { .. }
                     | ConfirmAction::DiscardAll
                     | ConfirmAction::CleanUntracked
                     | ConfirmAction::BranchDelete(_)
@@ -162,9 +169,11 @@ impl ConfirmDialog {
     /// The confirm button's label for `action`, in the active language.
     fn confirm_label(action: &Option<ConfirmAction>) -> SharedString {
         match action {
-            Some(ConfirmAction::DiscardFile(_) | ConfirmAction::DiscardAll) => {
-                t!("confirm.discard")
-            }
+            Some(
+                ConfirmAction::DiscardFile(_)
+                | ConfirmAction::DiscardDir { .. }
+                | ConfirmAction::DiscardAll,
+            ) => t!("confirm.discard"),
             Some(ConfirmAction::CleanUntracked) => t!("confirm.clean"),
             Some(ConfirmAction::BranchDelete(_)) => t!("confirm.delete_branch"),
             Some(ConfirmAction::TagDelete(_)) => t!("confirm.delete_tag"),
@@ -190,6 +199,10 @@ impl ConfirmDialog {
             ConfirmAction::DiscardFile(path) => (
                 t!("confirm.title.discard_file"),
                 t!("confirm.body.discard_file", path = path),
+            ),
+            ConfirmAction::DiscardDir { dir, paths } => (
+                t!("confirm.title.discard_dir"),
+                tp!("confirm.body.discard_dir", paths.len(), dir = dir),
             ),
             ConfirmAction::DiscardAll => (
                 t!("confirm.title.discard_all"),

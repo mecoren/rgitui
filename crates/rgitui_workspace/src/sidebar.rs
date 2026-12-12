@@ -17,7 +17,7 @@ use gpui::{
 use rgitui_git::{
     BranchInfo, FileChangeKind, FileStatus, RemoteInfo, StashEntry, TagInfo, WorktreeInfo,
 };
-use rgitui_i18n::{key, t};
+use rgitui_i18n::{key, t, tp};
 use rgitui_settings::SettingsState;
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
 use rgitui_ui::{
@@ -43,6 +43,8 @@ pub enum SidebarEvent {
     RemotePull(String),
     RemotePush(String),
     RemoteRemove(String),
+    /// Change the URL a remote fetches from and pushes to.
+    RemoteEdit(String),
     TagSelected(String),
     TagCheckout(String),
     TagDelete(String),
@@ -72,9 +74,22 @@ pub enum SidebarEvent {
     },
     StageFile(String),
     UnstageFile(String),
+    /// Stage every file under a directory row of the unstaged list.
+    StageDir {
+        paths: Vec<String>,
+    },
+    /// Unstage every file under a directory row of the staged list.
+    UnstageDir {
+        paths: Vec<String>,
+    },
     StageAll,
     UnstageAll,
     DiscardFile(String),
+    /// Discard every file under a directory row of the unstaged list.
+    DiscardDir {
+        dir: String,
+        paths: Vec<String>,
+    },
     ConflictFileSelected(String),
     /// A section was opened or closed; carries the ids of the open ones.
     SectionsChanged(Vec<String>),
@@ -154,6 +169,18 @@ struct FileTreeNode {
     /// Precomputed total file count (self + all descendants), avoiding
     /// O(n*d) repeated traversal during every render.
     file_count: usize,
+    /// The files a directory row's actions apply to (self + all descendants):
+    /// what `file_count` counts, minus the unresolved conflicts a file row
+    /// offers neither Stage nor Discard for.
+    actionable_count: usize,
+}
+
+/// Every file index in `node`'s subtree, self first then children.
+fn collect_file_indices(node: &FileTreeNode, out: &mut Vec<usize>) {
+    out.extend(node.file_indices.iter().copied());
+    for child in node.children.values() {
+        collect_file_indices(child, out);
+    }
 }
 
 /// A flattened file tree item for virtualized rendering via `uniform_list`.
@@ -173,6 +200,8 @@ pub enum FlatFileItem {
         label: SharedString,
         /// Number of descendant files (for the badge).
         file_count: usize,
+        /// How many of those a row action applies to; zero hides the actions.
+        actionable_count: usize,
         /// Whether this directory is currently collapsed.
         collapsed: bool,
         /// Indent in pixels.
@@ -1138,7 +1167,8 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// Stages the selected unstaged file, or unstages the selected staged one.
+    /// Stages the selected unstaged file or directory, or unstages the
+    /// selected staged one.
     fn toggle_stage_selected_row(&mut self, cx: &mut Context<Self>) {
         let Some(item) = self.selected_nav_item() else {
             return;
@@ -1157,6 +1187,18 @@ impl Sidebar {
                     } else {
                         cx.emit(SidebarEvent::StageFile(path));
                     }
+                }
+            }
+            SidebarItem::StagedDir(dir_key) => {
+                let paths = self.dir_action_paths(&dir_key);
+                if !paths.is_empty() {
+                    cx.emit(SidebarEvent::UnstageDir { paths });
+                }
+            }
+            SidebarItem::UnstagedDir(dir_key) => {
+                let paths = self.dir_action_paths(&dir_key);
+                if !paths.is_empty() {
+                    cx.emit(SidebarEvent::StageDir { paths });
                 }
             }
             _ => {}
@@ -1190,6 +1232,16 @@ impl Sidebar {
                     } else {
                         cx.emit(SidebarEvent::DiscardFile(path));
                     }
+                }
+            }
+            SidebarItem::UnstagedDir(dir_key) => {
+                let paths = self.dir_action_paths(&dir_key);
+                if !paths.is_empty() {
+                    let dir = dir_key.split_once(':').map_or(dir_key.as_str(), |(_, d)| d);
+                    cx.emit(SidebarEvent::DiscardDir {
+                        dir: dir.to_string(),
+                        paths,
+                    });
                 }
             }
             _ => {}
@@ -1456,6 +1508,19 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// The files a directory row's actions apply to, from its `collapsed_dirs`
+    /// key ("staged:src/lib"). Empty for a key that names no row, or one whose
+    /// files are all unresolved conflicts.
+    pub(crate) fn dir_action_paths(&self, dir_key: &str) -> Vec<String> {
+        let (prefix, dir) = dir_key.split_once(':').unwrap_or(("", dir_key));
+        let (tree, files) = if prefix == "staged" {
+            (&self.cached_staged_tree, &self.staged)
+        } else {
+            (&self.cached_unstaged_tree, &self.unstaged)
+        };
+        Self::paths_under_dir(tree, files, dir)
+    }
+
     /// Rebuild the cached staged/unstaged file trees from the current file
     /// lists (honoring the active per-section kind filters) and re-derive their
     /// flattened representations. Call when the underlying file data or a kind
@@ -1678,7 +1743,7 @@ impl Sidebar {
             node.file_indices.push(idx);
         }
         Self::sort_file_tree(&mut root, files);
-        Self::compute_file_counts(&mut root);
+        Self::compute_file_counts(&mut root, files);
         root
     }
 
@@ -1728,6 +1793,7 @@ impl Sidebar {
                 dir_key: display_key,
                 label: SharedString::from(display_label),
                 file_count: display_node.file_count,
+                actionable_count: display_node.actionable_count,
                 collapsed: display_collapsed,
                 indent,
             });
@@ -1746,13 +1812,24 @@ impl Sidebar {
         }
     }
 
-    /// Recursively compute `file_count` for each node (post-order).
-    fn compute_file_counts(node: &mut FileTreeNode) {
+    /// Recursively compute `file_count` and `actionable_count` for each node
+    /// (post-order).
+    fn compute_file_counts(node: &mut FileTreeNode, files: &[FileStatus]) {
         for child in node.children.values_mut() {
-            Self::compute_file_counts(child);
+            Self::compute_file_counts(child, files);
         }
         node.file_count =
             node.file_indices.len() + node.children.values().map(|c| c.file_count).sum::<usize>();
+        node.actionable_count = node
+            .file_indices
+            .iter()
+            .filter(|&&idx| files[idx].kind != FileChangeKind::Conflicted)
+            .count()
+            + node
+                .children
+                .values()
+                .map(|c| c.actionable_count)
+                .sum::<usize>();
     }
 
     fn sort_file_tree(node: &mut FileTreeNode, files: &[FileStatus]) {
@@ -1782,6 +1859,28 @@ impl Sidebar {
                 .values()
                 .map(Self::file_tree_file_count)
                 .sum::<usize>()
+    }
+
+    /// The files a directory row's actions apply to: every file the tree
+    /// holds under `dir` — the ones its badge counts — minus the unresolved
+    /// conflicts a file row offers neither Stage nor Discard for.
+    fn paths_under_dir(tree: &FileTreeNode, files: &[FileStatus], dir: &str) -> Vec<String> {
+        let mut node = tree;
+        for component in dir.split('/').filter(|part| !part.is_empty()) {
+            let Some(child) = node.children.get(component) else {
+                return Vec::new();
+            };
+            node = child;
+        }
+
+        let mut indices = Vec::new();
+        collect_file_indices(node, &mut indices);
+        indices
+            .into_iter()
+            .filter_map(|idx| files.get(idx))
+            .filter(|file| file.kind != FileChangeKind::Conflicted)
+            .map(|file| file.path.display().to_string())
+            .collect()
     }
 
     /// Height of everything in the sidebar that is not a virtualized list:
@@ -3330,6 +3429,14 @@ impl Sidebar {
                                         &sidebar,
                                         SidebarEvent::RemotePush(name.to_string()),
                                     ),
+                                    row_action(
+                                        ElementId::NamedInteger("remote-edit".into(), i as u64),
+                                        IconName::Edit,
+                                        t!("sidebar.edit_remote.tooltip"),
+                                        Color::Muted,
+                                        &sidebar,
+                                        SidebarEvent::RemoteEdit(name.to_string()),
+                                    ),
                                     destructive_gap(),
                                     row_action(
                                         ElementId::NamedInteger("remote-remove".into(), i as u64),
@@ -4238,12 +4345,13 @@ impl Sidebar {
                                 dir_key,
                                 label,
                                 file_count,
+                                actionable_count,
                                 collapsed,
                                 indent,
                             } => {
                                 let key = dir_key.clone();
                                 let w_click = sidebar.clone();
-                                style
+                                let mut row = style
                                     .row(
                                         SharedString::from(format!("dir-{dir_key}")),
                                         *indent,
@@ -4273,8 +4381,118 @@ impl Sidebar {
                                             .color(Color::Muted),
                                     )
                                     .child(row_name(label.clone(), Color::Default, false))
-                                    .child(header_count(file_count.to_string().into(), false))
-                                    .into_any_element()
+                                    .child(header_count(file_count.to_string().into(), false));
+
+                                // A folder acts on what its badge counts, minus
+                                // the conflicts its rows send to the resolver.
+                                if *actionable_count > 0 {
+                                    let count = *actionable_count;
+                                    let actions = if staged {
+                                        let w = sidebar.clone();
+                                        let action_key = dir_key.clone();
+                                        vec![IconButton::new(
+                                            ElementId::NamedInteger(
+                                                "dir-unstage-action".into(),
+                                                i as u64,
+                                            ),
+                                            IconName::Minus,
+                                        )
+                                        .size(ButtonSize::Compact)
+                                        .color(Color::Default)
+                                        .tooltip(tp!("sidebar.unstage_dir.tooltip", count))
+                                        .on_click(
+                                            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                                cx.stop_propagation();
+                                                w.update(cx, |this, cx| {
+                                                    let paths = this.dir_action_paths(&action_key);
+                                                    if !paths.is_empty() {
+                                                        cx.emit(SidebarEvent::UnstageDir { paths });
+                                                    }
+                                                })
+                                                .ok();
+                                            },
+                                        )
+                                        .into_any_element()]
+                                    } else {
+                                        let w_discard = sidebar.clone();
+                                        let discard_key = dir_key.clone();
+                                        let w_stage = sidebar.clone();
+                                        let stage_key = dir_key.clone();
+                                        vec![
+                                            IconButton::new(
+                                                ElementId::NamedInteger(
+                                                    "dir-discard-action".into(),
+                                                    i as u64,
+                                                ),
+                                                IconName::Undo,
+                                            )
+                                            .size(ButtonSize::Compact)
+                                            .color(Color::Muted)
+                                            .tooltip_fn(keymap::command_tooltip(
+                                                tp!("sidebar.discard_dir.tooltip", count),
+                                                CommandId::DiscardRow,
+                                            ))
+                                            .on_click(
+                                                move |_: &ClickEvent,
+                                                      _: &mut Window,
+                                                      cx: &mut App| {
+                                                    cx.stop_propagation();
+                                                    w_discard
+                                                        .update(cx, |this, cx| {
+                                                            let paths = this
+                                                                .dir_action_paths(&discard_key);
+                                                            if !paths.is_empty() {
+                                                                let dir = discard_key
+                                                                    .split_once(':')
+                                                                    .map_or(
+                                                                        discard_key.as_str(),
+                                                                        |(_, dir)| dir,
+                                                                    );
+                                                                cx.emit(SidebarEvent::DiscardDir {
+                                                                    dir: dir.to_string(),
+                                                                    paths,
+                                                                });
+                                                            }
+                                                        })
+                                                        .ok();
+                                                },
+                                            )
+                                            .into_any_element(),
+                                            IconButton::new(
+                                                ElementId::NamedInteger(
+                                                    "dir-stage-action".into(),
+                                                    i as u64,
+                                                ),
+                                                IconName::Plus,
+                                            )
+                                            .size(ButtonSize::Compact)
+                                            .color(Color::Default)
+                                            .tooltip(tp!("sidebar.stage_dir.tooltip", count))
+                                            .on_click(
+                                                move |_: &ClickEvent,
+                                                      _: &mut Window,
+                                                      cx: &mut App| {
+                                                    cx.stop_propagation();
+                                                    w_stage
+                                                        .update(cx, |this, cx| {
+                                                            let paths =
+                                                                this.dir_action_paths(&stage_key);
+                                                            if !paths.is_empty() {
+                                                                cx.emit(SidebarEvent::StageDir {
+                                                                    paths,
+                                                                });
+                                                            }
+                                                        })
+                                                        .ok();
+                                                },
+                                            )
+                                            .into_any_element(),
+                                        ]
+                                    };
+                                    row = row.child(style.hover_actions(false, actions));
+                                }
+
+                                row.into_any_element()
                             }
                         }
                     })
@@ -5131,6 +5349,83 @@ mod tests {
         let hidden = HashSet::from([FileChangeKind::Added, FileChangeKind::Modified]);
         let tree = Sidebar::build_file_tree(&files, &hidden);
         assert_eq!(tree.file_indices, vec![2]);
+    }
+
+    // --- directory row actions ---
+
+    #[test]
+    fn a_directory_row_acts_on_every_file_under_it() {
+        let files = vec![
+            make_file("src/main.rs", FileChangeKind::Modified),
+            make_file("src/lib/deep.rs", FileChangeKind::Added),
+            make_file("tests/it.rs", FileChangeKind::Modified),
+        ];
+        let tree = Sidebar::build_file_tree(&files, &HashSet::new());
+
+        let mut src = Sidebar::paths_under_dir(&tree, &files, "src");
+        src.sort();
+        assert_eq!(src, vec!["src/lib/deep.rs", "src/main.rs"]);
+        assert_eq!(
+            Sidebar::paths_under_dir(&tree, &files, "tests"),
+            vec!["tests/it.rs"]
+        );
+        // The row's badge counts the same files the action touches.
+        assert_eq!(tree.children["src"].actionable_count, 2);
+        assert_eq!(tree.children["src"].file_count, 2);
+    }
+
+    #[test]
+    fn a_directory_row_leaves_unresolved_conflicts_to_the_resolver() {
+        // A conflicted file row offers neither Stage nor Discard, so a folder
+        // holding one must not act on it either.
+        let files = vec![
+            make_file("src/a.rs", FileChangeKind::Modified),
+            make_file("src/b.rs", FileChangeKind::Conflicted),
+        ];
+        let tree = Sidebar::build_file_tree(&files, &HashSet::new());
+
+        assert_eq!(
+            Sidebar::paths_under_dir(&tree, &files, "src"),
+            vec!["src/a.rs"]
+        );
+        assert_eq!(tree.children["src"].file_count, 2);
+        assert_eq!(tree.children["src"].actionable_count, 1);
+    }
+
+    #[test]
+    fn a_directory_of_only_conflicts_has_nothing_to_act_on() {
+        let files = vec![make_file("src/b.rs", FileChangeKind::Conflicted)];
+        let tree = Sidebar::build_file_tree(&files, &HashSet::new());
+
+        assert!(Sidebar::paths_under_dir(&tree, &files, "src").is_empty());
+        assert_eq!(tree.children["src"].actionable_count, 0);
+    }
+
+    #[test]
+    fn a_directory_action_follows_the_visible_kinds() {
+        // A kind hidden by its header chip is not in the tree, so neither the
+        // badge nor the action counts it.
+        let files = vec![
+            make_file("src/a.rs", FileChangeKind::Modified),
+            make_file("src/b.rs", FileChangeKind::Untracked),
+        ];
+        let hidden = HashSet::from([FileChangeKind::Untracked]);
+        let tree = Sidebar::build_file_tree(&files, &hidden);
+
+        assert_eq!(
+            Sidebar::paths_under_dir(&tree, &files, "src"),
+            vec!["src/a.rs"]
+        );
+        assert_eq!(tree.children["src"].actionable_count, 1);
+    }
+
+    #[test]
+    fn a_directory_key_that_names_no_row_acts_on_nothing() {
+        let files = vec![make_file("src/a.rs", FileChangeKind::Modified)];
+        let tree = Sidebar::build_file_tree(&files, &HashSet::new());
+
+        assert!(Sidebar::paths_under_dir(&tree, &files, "nope").is_empty());
+        assert!(Sidebar::paths_under_dir(&tree, &files, "src/deeper").is_empty());
     }
 
     // --- file_name_color tests ---

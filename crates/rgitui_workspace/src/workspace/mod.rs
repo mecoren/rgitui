@@ -569,6 +569,7 @@ impl Workspace {
         let tag_dialog = cx.new(crate::TagDialog::new);
         let worktree_dialog = cx.new(crate::WorktreeDialog::new);
         let rename_dialog = cx.new(crate::RenameDialog::new);
+        let remote_dialog = cx.new(crate::RemoteDialog::new);
         let confirm_dialog = cx.new(crate::ConfirmDialog::new);
         let stash_save_dialog = cx.new(crate::StashSaveDialog::new);
         let stash_branch_dialog = cx.new(crate::StashBranchDialog::new);
@@ -597,6 +598,7 @@ impl Workspace {
         events::subscribe_tag_dialog(cx, &tag_dialog);
         events::subscribe_worktree_dialog(cx, &worktree_dialog);
         events::subscribe_rename_dialog(cx, &rename_dialog);
+        events::subscribe_remote_dialog(cx, &remote_dialog);
         events::subscribe_confirm_dialog(cx, &confirm_dialog);
         events::subscribe_stash_save_dialog(cx, &stash_save_dialog);
         events::subscribe_stash_branch_dialog(cx, &stash_branch_dialog);
@@ -638,6 +640,7 @@ impl Workspace {
                 branch_dialog,
                 tag_dialog,
                 rename_dialog,
+                remote_dialog,
                 confirm_dialog,
                 stash_save_dialog,
                 worktree_dialog,

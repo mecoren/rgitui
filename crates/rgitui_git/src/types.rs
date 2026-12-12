@@ -754,6 +754,8 @@ pub enum GitOperationKind {
     Revert,
     Reset,
     RemoveRemote,
+    /// Rewriting an existing remote's fetch or push URL.
+    EditRemote,
     Commit,
     Stage,
     Unstage,
@@ -807,6 +809,7 @@ impl GitOperationKind {
             GitOperationKind::Revert => msg!("git.operation.revert"),
             GitOperationKind::Reset => msg!("git.operation.reset"),
             GitOperationKind::RemoveRemote => msg!("git.operation.remove_remote"),
+            GitOperationKind::EditRemote => msg!("git.operation.edit_remote"),
             GitOperationKind::Commit => msg!("git.operation.commit"),
             GitOperationKind::Stage => msg!("git.operation.stage"),
             GitOperationKind::Unstage => msg!("git.operation.unstage"),

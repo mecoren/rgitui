@@ -718,6 +718,12 @@ pub const CONTEXT_TREE: &[KeyContextNode] = &[
         label: "the rename dialog",
     },
     KeyContextNode {
+        context: "RemoteDialog",
+        parent: Some("Workspace"),
+        modal: true,
+        label: "the remote dialog",
+    },
+    KeyContextNode {
         context: "ConfirmDialog",
         parent: Some("Workspace"),
         modal: true,

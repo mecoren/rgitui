@@ -100,6 +100,7 @@ pub(crate) struct DialogState {
     pub branch_dialog: Entity<BranchDialog>,
     pub tag_dialog: Entity<TagDialog>,
     pub rename_dialog: Entity<RenameDialog>,
+    pub remote_dialog: Entity<crate::RemoteDialog>,
     pub confirm_dialog: Entity<ConfirmDialog>,
     pub stash_save_dialog: Entity<StashSaveDialog>,
     pub worktree_dialog: Entity<WorktreeDialog>,
