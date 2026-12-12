@@ -123,13 +123,13 @@ pub fn tab_mark_prepaint_from_scroll(
 }
 
 /// The navigation mark, to be its strip's first child. `padding` is the
-/// strip's horizontal padding: the first tab starts that far in. `tab_padding`
-/// is a tab's own horizontal padding, which its label does not fill.
+/// strip's horizontal padding: the first tab starts that far in. The spans it
+/// draws were already narrowed to each tab's label when the strip was
+/// measured, so the mark only adds that padding back.
 pub fn tab_mark(
     key: &'static str,
     active: usize,
     padding: f32,
-    tab_padding: f32,
     colors: &ThemeColors,
 ) -> AnyElement {
     let (target, slide, epoch) = TAB_MARKS.with(|marks| {

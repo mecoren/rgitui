@@ -1409,7 +1409,6 @@ impl Render for Workspace {
                                         "bottom-panel-tabs",
                                         bottom_tab_index,
                                         6.,
-                                        TAB_LABEL_INSET,
                                         &colors,
                                     ))
                                     .child(
@@ -3278,13 +3277,7 @@ impl Workspace {
                     .gap(px(2.))
                     .overflow_x_scroll()
                     .track_scroll(&scroll)
-                    .child(tab_mark(
-                        "right-panel-tabs",
-                        active_index,
-                        6.,
-                        TAB_LABEL_INSET,
-                        &colors,
-                    ))
+                    .child(tab_mark("right-panel-tabs", active_index, 6., &colors))
                     .children(tabs.into_iter().map(|(id, label, mode, command)| {
                         panel_tab(id, label.clone(), mode == current, true, &colors)
                             .flex_shrink_0()
