@@ -678,6 +678,7 @@ impl SettingsView {
 
     fn layout_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let reduce_motion = self.reduce_motion;
+        let mica = self.mica_backdrop;
         let show_subject = self.show_subject_column;
         Self::setting_card(cx)
             .child(Self::setting_control_row(
@@ -763,6 +764,20 @@ impl SettingsView {
                 },
                 cx,
             ))
+            .when(cfg!(target_os = "windows"), |card| {
+                card.child(Self::section_divider(cx))
+                    .child(Self::toggle_row(
+                        "mica-backdrop-toggle",
+                        t!("settings.mica_backdrop.title"),
+                        Some(t!("settings.mica_backdrop.description")),
+                        mica,
+                        |this, cx| {
+                            this.mica_backdrop = !this.mica_backdrop;
+                            this.save_settings(cx);
+                        },
+                        cx,
+                    ))
+            })
     }
 
     /// A title (and optional description) with an on/off switch on the right.

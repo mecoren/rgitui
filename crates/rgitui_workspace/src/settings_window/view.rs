@@ -507,6 +507,7 @@ pub struct SettingsView {
     pub(super) graph_style: GraphStyle,
     pub(super) graph_node_style: GraphNodeStyle,
     pub(super) reduce_motion: bool,
+    pub(super) mica_backdrop: bool,
     pub(super) show_subject_column: bool,
     auto_fetch_interval: AutoFetchInterval,
     auto_refresh_interval: AutoFetchInterval,
@@ -878,6 +879,7 @@ impl SettingsView {
             graph_style: settings.graph_style,
             graph_node_style: settings.graph_node_style,
             reduce_motion: settings.reduce_motion,
+            mica_backdrop: settings.mica_backdrop,
             show_subject_column: settings.show_subject_column,
             auto_fetch_interval: settings.auto_fetch_interval,
             auto_fetch_select,
@@ -927,6 +929,7 @@ impl SettingsView {
             self.graph_style = s.graph_style;
             self.graph_node_style = s.graph_node_style;
             self.reduce_motion = s.reduce_motion;
+            self.mica_backdrop = s.mica_backdrop;
             self.show_subject_column = s.show_subject_column;
             self.auto_fetch_interval = s.auto_fetch_interval;
             self.auto_refresh_interval = s.auto_refresh_interval;
@@ -1140,6 +1143,7 @@ impl SettingsView {
             state.settings_mut().graph_style = self.graph_style;
             state.settings_mut().graph_node_style = self.graph_node_style;
             state.settings_mut().reduce_motion = self.reduce_motion;
+            state.settings_mut().mica_backdrop = self.mica_backdrop;
             state.settings_mut().show_subject_column = self.show_subject_column;
             state.settings_mut().auto_fetch_interval = self.auto_fetch_interval;
             state.settings_mut().auto_refresh_interval = self.auto_refresh_interval;

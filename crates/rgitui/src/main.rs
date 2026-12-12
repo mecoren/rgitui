@@ -101,6 +101,47 @@ fn mica_supported() -> bool {
     false
 }
 
+/// Whether the window draws over Mica: where DWM supports it, the setting has
+/// not turned it off, and the run has not forced an opaque window.
+///
+/// Screenshot runs force the opaque path, because PrintWindow cannot capture
+/// the composited material.
+fn window_material(cx: &App) -> rgitui_theme::WindowMaterial {
+    let enabled = cx
+        .try_global::<rgitui_settings::SettingsState>()
+        .is_none_or(|settings| settings.settings().mica_backdrop);
+    rgitui_theme::WindowMaterial {
+        mica: mica_supported() && enabled && std::env::var_os("RGITUI_OPAQUE_WINDOW").is_none(),
+    }
+}
+
+/// Keep the main window's backdrop in step with the setting, so turning Mica
+/// off in Settings applies to the next frame instead of the next launch. The
+/// workspace repaints itself from [`rgitui_theme::WindowMaterial`]; the window
+/// only needs DWM told which composition to use.
+fn follow_window_material(window: WindowHandle<AppRoot>, cx: &mut App) {
+    cx.observe_global::<rgitui_settings::SettingsState>(move |cx| {
+        let material = window_material(cx);
+        if cx.try_global::<rgitui_theme::WindowMaterial>() == Some(&material) {
+            return;
+        }
+        cx.set_global(material);
+        window
+            .update(cx, |_, window, _| {
+                window.set_background_appearance(if material.mica {
+                    WindowBackgroundAppearance::MicaBackdrop
+                } else {
+                    WindowBackgroundAppearance::Opaque
+                });
+            })
+            .ok();
+        // Notifying the root alone would leave the workspace's cached background
+        // in place; the whole tree has to see the new material.
+        cx.refresh_windows();
+    })
+    .detach();
+}
+
 /// How long the window has to stay put before its placement is recorded.
 /// Moving or resizing reports bounds many times a second, and every change
 /// to the settings redraws every window.
@@ -632,11 +673,8 @@ fn main() {
                 (splash, display, true)
             }
         };
-        // Argus draws over a Mica material on Windows 11; older systems stay
-        // opaque. Screenshot runs force the opaque path, because PrintWindow
-        // cannot capture the composited material.
-        let mica = mica_supported() && std::env::var_os("RGITUI_OPAQUE_WINDOW").is_none();
-        cx.set_global(rgitui_theme::WindowMaterial { mica });
+        let material = window_material(cx);
+        cx.set_global(material);
 
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
@@ -652,7 +690,7 @@ fn main() {
             }),
             window_decorations: Some(gpui::WindowDecorations::Server),
             window_bounds: Some(WindowBounds::Windowed(window_bounds)),
-            window_background: if mica {
+            window_background: if material.mica {
                 WindowBackgroundAppearance::MicaBackdrop
             } else {
                 WindowBackgroundAppearance::Opaque
@@ -694,6 +732,7 @@ fn main() {
         log_startup("window opened");
 
         rgitui_workspace::app::quit_when_closed(window.window_id(), cx);
+        follow_window_material(window, cx);
     });
 }
 

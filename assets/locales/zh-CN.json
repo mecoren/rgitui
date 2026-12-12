@@ -1576,6 +1576,8 @@
     "settings.language.system_unknown": "未检测到系统语言，将使用英文。",
     "settings.language.system_untranslated": "检测到：{language}，暂无该语言的翻译，将使用英文。",
     "settings.max_recent.title": "最大最近仓库数",
+    "settings.mica_backdrop.description": "在 Windows 11 22H2 及更高版本上使用云母（Mica）材质绘制窗口背景。关闭后使用主题的纯色背景。",
+    "settings.mica_backdrop.title": "云母窗口背景",
     "settings.nav.about": "关于",
     "settings.nav.accounts": "账户",
     "settings.nav.ai": "AI",

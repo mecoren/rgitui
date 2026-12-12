@@ -576,6 +576,11 @@ pub struct AppSettings {
     /// which every animation in the app respects.
     #[serde(default)]
     pub reduce_motion: bool,
+    /// Draw the window over the Windows 11 Mica material. Off by default:
+    /// paints the theme's opaque background, and stops DWM compositing the
+    /// backdrop. Ignored on systems that cannot draw Mica.
+    #[serde(default = "default_mica_backdrop")]
+    pub mica_backdrop: bool,
     /// Last known position/size of the standalone Settings window. Restored
     /// on next open if the saved origin still falls within a connected display.
     #[serde(default)]
@@ -668,6 +673,10 @@ fn default_confirm_destructive() -> bool {
 
 fn default_auto_check_updates() -> bool {
     true
+}
+
+fn default_mica_backdrop() -> bool {
+    false
 }
 
 fn default_commit_limit() -> usize {
@@ -1491,6 +1500,7 @@ impl Default for AppSettings {
             agent_patterns: Vec::new(),
             show_change_line_stats: false,
             reduce_motion: false,
+            mica_backdrop: default_mica_backdrop(),
             settings_window_bounds: None,
             main_window: None,
             settings_window_page: None,

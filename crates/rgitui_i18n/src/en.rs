@@ -1657,6 +1657,8 @@ english_messages! {
     "settings.language.system_unknown" => "No system language detected — using English.",
     "settings.language.system_untranslated" => "Detected: {language}, which has no translation yet — using English.",
     "settings.max_recent.title" => "Max Recent Repositories",
+    "settings.mica_backdrop.description" => "Draw the window over the Mica material on Windows 11 22H2 and later. Turning it off uses the theme's plain background.",
+    "settings.mica_backdrop.title" => "Mica Window Background",
     "settings.nav.about" => "About",
     "settings.nav.accounts" => "Accounts",
     "settings.nav.ai" => "AI",

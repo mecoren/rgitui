@@ -419,7 +419,7 @@ impl Global for DisplayFont {}
 /// Whether the window draws a Mica material. The root paints
 /// [`crate::ThemeColors::window_background`] only when this is set; otherwise
 /// it paints the opaque window ground.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WindowMaterial {
     pub mica: bool,
 }
