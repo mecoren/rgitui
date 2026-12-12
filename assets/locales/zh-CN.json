@@ -1524,6 +1524,8 @@
     "settings.appearance.theme_editor.label": "自定义主题编辑器",
     "settings.auto_fetch.description": "后台自动从远程获取的时间间隔。",
     "settings.auto_fetch.title": "自动获取间隔",
+    "settings.auto_refresh.description": "本地工作区、分支与提交的自动重读间隔。不会访问远端。",
+    "settings.auto_refresh.title": "自动刷新间隔",
     "settings.check_updates.description": "每天联系一次 api.github.com 检查新版本。关闭可保持 rgitui 离线。",
     "settings.check_updates.title": "启动时检查更新",
     "settings.config.description": "磁盘上设置文件的位置。",

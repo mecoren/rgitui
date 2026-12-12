@@ -537,6 +537,11 @@ pub struct AppSettings {
     pub graph_column_max_width: f32,
     #[serde(default)]
     pub auto_fetch_interval: AutoFetchInterval,
+    /// How often the working tree, refs and commit list are re-read on a timer,
+    /// for changes the filesystem watcher does not see. The same choices as
+    /// [`AppSettings::auto_fetch_interval`]; nothing is fetched.
+    #[serde(default)]
+    pub auto_refresh_interval: AutoFetchInterval,
     /// What Pull does when tracked files have uncommitted changes.
     #[serde(default)]
     pub pull_local_changes: PullLocalChanges,
@@ -1475,6 +1480,7 @@ impl Default for AppSettings {
             date_column_width: default_date_column_width(),
             graph_column_max_width: default_graph_column_max_width(),
             auto_fetch_interval: AutoFetchInterval::default(),
+            auto_refresh_interval: AutoFetchInterval::default(),
             pull_local_changes: PullLocalChanges::default(),
             confirm_destructive_operations: default_confirm_destructive(),
             confirm_close_tab: false,

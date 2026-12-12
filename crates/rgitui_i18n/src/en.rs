@@ -1604,6 +1604,8 @@ english_messages! {
     "settings.appearance.theme_editor.label" => "Custom Theme Editor",
     "settings.auto_fetch.description" => "How often to automatically fetch from remotes in the background.",
     "settings.auto_fetch.title" => "Auto-Fetch Interval",
+    "settings.auto_refresh.description" => "How often to re-read the working tree, branches and commits. Does not contact remotes.",
+    "settings.auto_refresh.title" => "Auto-Refresh Interval",
     "settings.check_updates.description" => "Contact api.github.com once per day to see if a newer release is available. Turn off to keep rgitui offline.",
     "settings.check_updates.title" => "Check for Updates on Startup",
     "settings.config.description" => "Location of the settings file on disk.",
