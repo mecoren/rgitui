@@ -18,8 +18,8 @@ use rgitui_theme::{
     StyledExt, Theme, ThemeChoice, ThemeState,
 };
 use rgitui_ui::{
-    Button, ButtonSize, ButtonStyle, CheckState, Checkbox, Icon, IconName, IconSize, Label, Select,
-    SelectEvent, SelectOption, Switch, TextInput, TextInputEvent,
+    Button, ButtonSize, ButtonStyle, Icon, IconName, IconSize, Label, Select, SelectEvent,
+    SelectOption, Switch, TextInput, TextInputEvent,
 };
 
 use super::events::SettingsViewEvent;
@@ -680,61 +680,67 @@ impl SettingsView {
         let reduce_motion = self.reduce_motion;
         let show_subject = self.show_subject_column;
         Self::setting_card(cx)
-            .child(Label::new(t!("settings.ui_density.title")).title())
-            .child(self.pill_group(
-                "ui-density",
-                &[
-                    (Compactness::Compact, t!("settings.ui_density.compact")),
-                    (Compactness::Default, t!("settings.ui_density.default")),
-                    (
-                        Compactness::Comfortable,
-                        t!("settings.ui_density.comfortable"),
-                    ),
-                ],
-                self.compactness,
-                |this, value, cx| {
-                    this.compactness = value;
-                    this.save_settings(cx);
-                },
-                cx,
+            .child(Self::setting_control_row(
+                Label::new(t!("settings.ui_density.title")).title(),
+                self.pill_group(
+                    "ui-density",
+                    &[
+                        (Compactness::Compact, t!("settings.ui_density.compact")),
+                        (Compactness::Default, t!("settings.ui_density.default")),
+                        (
+                            Compactness::Comfortable,
+                            t!("settings.ui_density.comfortable"),
+                        ),
+                    ],
+                    self.compactness,
+                    |this, value, cx| {
+                        this.compactness = value;
+                        this.save_settings(cx);
+                    },
+                    cx,
+                ),
             ))
             .child(Self::section_divider(cx))
-            .child(Label::new(t!("settings.graph.title")).body())
-            .child(self.pill_group(
-                "graph-style",
-                &[
-                    (GraphStyle::Rails, t!("settings.graph.rails")),
-                    (GraphStyle::Curved, t!("settings.graph.curved")),
-                    (GraphStyle::Angular, t!("settings.graph.angular")),
-                ],
-                self.graph_style,
-                |this, value, cx| {
-                    this.graph_style = value;
-                    this.save_settings(cx);
-                },
-                cx,
+            .child(Self::setting_control_row(
+                Label::new(t!("settings.graph.title")).body(),
+                self.pill_group(
+                    "graph-style",
+                    &[
+                        (GraphStyle::Rails, t!("settings.graph.rails")),
+                        (GraphStyle::Curved, t!("settings.graph.curved")),
+                        (GraphStyle::Angular, t!("settings.graph.angular")),
+                    ],
+                    self.graph_style,
+                    |this, value, cx| {
+                        this.graph_style = value;
+                        this.save_settings(cx);
+                    },
+                    cx,
+                ),
             ))
-            .child(Self::setting_label(
-                t!("settings.graph.nodes.title"),
-                t!("settings.graph.nodes.description"),
+            .child(Self::setting_control_row(
+                Self::setting_label(
+                    t!("settings.graph.nodes.title"),
+                    t!("settings.graph.nodes.description"),
+                ),
+                self.pill_group(
+                    "graph-node-style",
+                    &[
+                        (
+                            GraphNodeStyle::Avatars,
+                            t!("graph.display.node_style.avatars"),
+                        ),
+                        (GraphNodeStyle::Dots, t!("graph.display.node_style.dots")),
+                    ],
+                    self.graph_node_style,
+                    |this, value, cx| {
+                        this.graph_node_style = value;
+                        this.save_settings(cx);
+                    },
+                    cx,
+                ),
             ))
-            .child(self.pill_group(
-                "graph-node-style",
-                &[
-                    (
-                        GraphNodeStyle::Avatars,
-                        t!("graph.display.node_style.avatars"),
-                    ),
-                    (GraphNodeStyle::Dots, t!("graph.display.node_style.dots")),
-                ],
-                self.graph_node_style,
-                |this, value, cx| {
-                    this.graph_node_style = value;
-                    this.save_settings(cx);
-                },
-                cx,
-            ))
-            .child(Self::check_row(
+            .child(Self::toggle_row(
                 "show-subject-toggle",
                 t!("settings.show_subject.title"),
                 None,
@@ -746,7 +752,7 @@ impl SettingsView {
                 cx,
             ))
             .child(Self::section_divider(cx))
-            .child(Self::check_row(
+            .child(Self::toggle_row(
                 "reduce-motion-toggle",
                 t!("settings.reduce_motion.title"),
                 Some(t!("settings.reduce_motion.description")),
@@ -759,8 +765,8 @@ impl SettingsView {
             ))
     }
 
-    /// A title (and optional description) with a checkbox on the right.
-    fn check_row(
+    /// A title (and optional description) with an on/off switch on the right.
+    fn toggle_row(
         id: &'static str,
         title: SharedString,
         description: Option<SharedString>,
@@ -785,19 +791,11 @@ impl SettingsView {
                         col.child(Label::new(description).caption().color(Color::Muted))
                     }),
             )
-            .child(
-                Checkbox::new(
-                    id,
-                    if checked {
-                        CheckState::Checked
-                    } else {
-                        CheckState::Unchecked
-                    },
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            .child(Switch::new(id, checked).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
                     on_toggle(this, cx);
-                })),
-            )
+                },
+            )))
     }
 
     fn theme_tools_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -857,12 +855,12 @@ impl SettingsView {
         let settings = cx.global::<SettingsState>().settings().clone();
         let mode = settings.appearance_mode;
 
-        let mode_card = Self::setting_card(cx)
-            .child(Self::setting_label(
+        let mode_card = Self::setting_card(cx).child(Self::setting_control_row(
+            Self::setting_label(
                 t!("settings.appearance.mode.label"),
                 t!("settings.appearance.mode.description"),
-            ))
-            .child(self.pill_group(
+            ),
+            self.pill_group(
                 "appearance-mode",
                 &[
                     (AppearanceMode::Auto, t!("settings.appearance.mode.auto")),
@@ -872,7 +870,8 @@ impl SettingsView {
                 mode,
                 |this, mode, cx| this.set_appearance_mode(mode, cx),
                 cx,
-            ));
+            ),
+        ));
 
         let lists = match mode {
             AppearanceMode::Auto => vec![Appearance::Light, Appearance::Dark],

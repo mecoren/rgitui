@@ -26,8 +26,8 @@ use rgitui_settings::{
 };
 use rgitui_theme::{motion, ActiveTheme, Color, MotionDuration, MotionEasing, StyledExt};
 use rgitui_ui::{
-    scrollable, Button, ButtonSize, ButtonStyle, CheckState, Checkbox, ConnectionState, Icon,
-    IconName, IconSize, Label, LabelSize, Picker, Scrollbar, TextInput, TextInputEvent,
+    scrollable, Button, ButtonSize, ButtonStyle, ConnectionState, Icon, IconName, IconSize, Label,
+    LabelSize, Picker, Scrollbar, Switch, TextInput, TextInputEvent,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1272,6 +1272,22 @@ impl SettingsView {
             .child(Label::new(description).caption().color(Color::Muted))
     }
 
+    /// A setting's label with its control at the end of the row, the control
+    /// keeping its own width instead of stretching across the card.
+    pub(super) fn setting_control_row(
+        label: impl IntoElement,
+        control: impl IntoElement,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .gap(px(16.))
+            .child(div().flex_1().min_w_0().child(label))
+            .child(control)
+    }
+
     // ── Helper: pill toggle group ───────────────────────────────────────
     ///
     /// The container is a single tab stop and Left/Right move within it, which
@@ -1942,21 +1958,13 @@ impl SettingsView {
                         ),
                 )
                 .child(
-                    Checkbox::new(
-                        "confirm-destructive-toggle",
-                        if confirm_destructive {
-                            CheckState::Checked
-                        } else {
-                            CheckState::Unchecked
-                        },
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
+                    Switch::new("confirm-destructive-toggle", confirm_destructive).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.confirm_destructive_operations =
                                 !this.confirm_destructive_operations;
                             this.save_settings(cx);
-                        },
-                    )),
+                        }),
+                    ),
                 ),
         );
         section = section.child(confirm_card);
@@ -1983,20 +1991,12 @@ impl SettingsView {
                         ),
                 )
                 .child(
-                    Checkbox::new(
-                        "confirm-close-tab-toggle",
-                        if confirm_close_tab {
-                            CheckState::Checked
-                        } else {
-                            CheckState::Unchecked
-                        },
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
+                    Switch::new("confirm-close-tab-toggle", confirm_close_tab).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.confirm_close_tab = !this.confirm_close_tab;
                             this.save_settings(cx);
-                        },
-                    )),
+                        }),
+                    ),
                 ),
         );
         section = section.child(confirm_tab_card);
@@ -2023,20 +2023,12 @@ impl SettingsView {
                         ),
                 )
                 .child(
-                    Checkbox::new(
-                        "auto-check-updates-toggle",
-                        if auto_check_updates {
-                            CheckState::Checked
-                        } else {
-                            CheckState::Unchecked
-                        },
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
+                    Switch::new("auto-check-updates-toggle", auto_check_updates).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.auto_check_updates = !this.auto_check_updates;
                             this.save_settings(cx);
-                        },
-                    )),
+                        }),
+                    ),
                 ),
         );
         section = section.child(updates_card);
@@ -2063,20 +2055,12 @@ impl SettingsView {
                         ),
                 )
                 .child(
-                    Checkbox::new(
-                        "watch-all-worktrees-toggle",
-                        if watch_all_worktrees {
-                            CheckState::Checked
-                        } else {
-                            CheckState::Unchecked
-                        },
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
+                    Switch::new("watch-all-worktrees-toggle", watch_all_worktrees).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.watch_all_worktrees = !this.watch_all_worktrees;
                             this.save_settings(cx);
-                        },
-                    )),
+                        }),
+                    ),
                 ),
         );
         section = section.child(watch_card);
