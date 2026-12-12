@@ -21,7 +21,9 @@ use rgitui_ui::{
 use semver::Version;
 
 use super::view::SettingsView;
+use crate::update_install::{self, UpdatePhase};
 use crate::workspace::update_checker::{self, APP_VERSION};
+use crate::{SettingsWindowAction, SettingsWindowActionGlobal};
 
 /// The release notes the binary ships with. `release.yml` reads `CHANGELOG.md`
 /// for the GitHub Release body; the Chinese file is the in-app translation, so
@@ -100,6 +102,16 @@ impl AboutState {
         }
     }
 
+    /// Where to send the user when this platform has no installer: the release
+    /// the check found, or the repository's latest release page.
+    fn release_page_url(&self) -> Option<String> {
+        match &self.update {
+            UpdateState::Available { url, .. } => Some(url.clone()),
+            _ => update_checker::repository_slug()
+                .map(|repo| format!("https://github.com/{repo}/releases/latest")),
+        }
+    }
+
     /// The edition for the interface language. Only Simplified Chinese has a
     /// translated edition; every other language reads the English one.
     fn releases_for(&self, locale: &str) -> &[ChangelogRelease] {
@@ -119,6 +131,12 @@ impl SettingsView {
     pub(super) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
         if self.about.update == UpdateState::Checking {
             return;
+        }
+
+        // A failed download would otherwise keep covering the answer to the
+        // check the user just asked for.
+        if matches!(update_install::phase(cx), UpdatePhase::Failed(_)) {
+            update_install::set_phase(cx, UpdatePhase::Idle);
         }
 
         let Some(repo) = update_checker::repository_slug() else {
@@ -261,6 +279,9 @@ impl SettingsView {
 
     fn render_about_update(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let checking = self.about.update == UpdateState::Checking;
+        let phase = update_install::phase(cx);
+        let downloading = matches!(&phase, UpdatePhase::Downloading { .. });
+        let colors = cx.colors().clone();
 
         let mut card = Self::setting_card(cx);
         card = card
@@ -284,44 +305,45 @@ impl SettingsView {
                         Button::new("about-check-updates", t!("settings.about.update.check"))
                             .style(ButtonStyle::Outlined)
                             .size(ButtonSize::Compact)
-                            .disabled(checking)
+                            .disabled(checking || downloading)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.check_for_updates(cx)
                             })),
                     ),
             );
 
-        card = match &self.about.update {
-            UpdateState::Idle => card,
-            UpdateState::Checking => card.child(
-                Label::new(t!("settings.about.update.checking"))
-                    .caption()
-                    .color(Color::Muted),
-            ),
-            UpdateState::UpToDate => card.child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        Icon::new(IconName::CheckCircle)
-                            .size(IconSize::Small)
-                            .color(Color::Success),
-                    )
-                    .child(
-                        Label::new(t!("settings.about.update.up_to_date"))
-                            .caption()
-                            .color(Color::Muted),
-                    ),
-            ),
-            UpdateState::NoReleases => card.child(
-                Label::new(t!("settings.about.update.no_releases"))
-                    .caption()
-                    .color(Color::Muted),
-            ),
-            UpdateState::Available { version, url } => {
-                let url = url.clone();
-                card.child(
+        // The download belongs to the workspace, not this page, so a phase that
+        // is in flight or finished takes precedence over the local check result.
+        card = match phase {
+            UpdatePhase::Idle => match &self.about.update {
+                UpdateState::Idle => card,
+                UpdateState::Checking => card.child(
+                    Label::new(t!("settings.about.update.checking"))
+                        .caption()
+                        .color(Color::Muted),
+                ),
+                UpdateState::UpToDate => card.child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            Icon::new(IconName::CheckCircle)
+                                .size(IconSize::Small)
+                                .color(Color::Success),
+                        )
+                        .child(
+                            Label::new(t!("settings.about.update.up_to_date"))
+                                .caption()
+                                .color(Color::Muted),
+                        ),
+                ),
+                UpdateState::NoReleases => card.child(
+                    Label::new(t!("settings.about.update.no_releases"))
+                        .caption()
+                        .color(Color::Muted),
+                ),
+                UpdateState::Available { version, .. } => card.child(
                     div()
                         .h_flex()
                         .w_full()
@@ -342,17 +364,123 @@ impl SettingsView {
                             )
                             .style(ButtonStyle::Primary)
                             .size(ButtonSize::Compact)
-                            .on_click(
-                                cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)),
-                            ),
+                            .on_click(|_, _, app| {
+                                SettingsWindowActionGlobal::try_send(
+                                    app,
+                                    SettingsWindowAction::StartUpdateDownload,
+                                );
+                            }),
                         ),
+                ),
+                UpdateState::Failed => card.child(
+                    Label::new(t!("settings.about.update.failed"))
+                        .caption()
+                        .color(Color::Error),
+                ),
+            },
+            UpdatePhase::Downloading { percent } => {
+                let label = match percent {
+                    Some(percent) => t!(
+                        "settings.about.update.downloading",
+                        percent = percent.to_string()
+                    ),
+                    None => t!("update.downloading_unknown"),
+                };
+                card.child(
+                    div()
+                        .v_flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .py(px(2.))
+                        .child(Label::new(label).caption().color(Color::Muted))
+                        .child(update_install::progress_bar(&colors, percent)),
                 )
             }
-            UpdateState::Failed => card.child(
-                Label::new(t!("settings.about.update.failed"))
-                    .caption()
-                    .color(Color::Error),
-            ),
+            UpdatePhase::Ready { version, path } => {
+                let mut actions = div().h_flex().items_center().gap(px(8.));
+                let reveal_path = path.clone();
+                actions = actions.child(
+                    Button::new("about-update-reveal", t!("settings.about.update.reveal"))
+                        .style(ButtonStyle::Outlined)
+                        .size(ButtonSize::Compact)
+                        .on_click(move |_, _, _| update_install::reveal_artifact(&reveal_path)),
+                );
+                if cfg!(target_os = "windows") {
+                    actions = actions.child(
+                        Button::new("about-update-install", t!("settings.about.update.install"))
+                            .style(ButtonStyle::Primary)
+                            .size(ButtonSize::Compact)
+                            .on_click(|_, _, app| {
+                                SettingsWindowActionGlobal::try_send(
+                                    app,
+                                    SettingsWindowAction::InstallUpdate,
+                                );
+                            }),
+                    );
+                } else {
+                    let open_path = path;
+                    actions = actions.child(
+                        Button::new("about-update-open", t!("settings.about.update.open_file"))
+                            .style(ButtonStyle::Primary)
+                            .size(ButtonSize::Compact)
+                            .on_click(move |_, _, _| update_install::open_artifact(&open_path)),
+                    );
+                }
+
+                card.child(
+                    div()
+                        .h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            Label::new(t!(
+                                "settings.about.update.ready",
+                                version = version.clone()
+                            ))
+                            .caption()
+                            .color(Color::Success),
+                        )
+                        .child(actions),
+                )
+            }
+            UpdatePhase::Failed(failure) => {
+                let mut actions = div().h_flex().items_center().gap(px(8.));
+                if let Some(url) = self.about.release_page_url() {
+                    actions = actions.child(
+                        Button::new(
+                            "about-update-release-page",
+                            t!("settings.about.update.open_release"),
+                        )
+                        .style(ButtonStyle::Outlined)
+                        .size(ButtonSize::Compact)
+                        .on_click(move |_, _, app| app.open_url(&url)),
+                    );
+                }
+                actions = actions.child(
+                    Button::new("about-update-retry", t!("settings.about.update.retry"))
+                        .style(ButtonStyle::Outlined)
+                        .size(ButtonSize::Compact)
+                        .on_click(|_, _, app| {
+                            SettingsWindowActionGlobal::try_send(
+                                app,
+                                SettingsWindowAction::StartUpdateDownload,
+                            );
+                        }),
+                );
+
+                card.child(
+                    div()
+                        .h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(Label::new(failure.message()).caption().color(Color::Error))
+                        .child(actions),
+                )
+            }
         };
 
         card
@@ -884,6 +1012,7 @@ wrapped over two lines.
             update_checker::ReleaseInfo {
                 version: "99.0.0".to_string(),
                 html_url: Some("https://example.com/releases/tag/v99.0.0".to_string()),
+                asset: None,
             },
             "owner/repo",
         );
@@ -903,6 +1032,7 @@ wrapped over two lines.
                 update_checker::ReleaseInfo {
                     version: version.to_string(),
                     html_url: None,
+                    asset: None,
                 },
                 "owner/repo",
             );
@@ -972,6 +1102,48 @@ wrapped over two lines.
             chinese[0].summary.as_deref().unwrap_or_default()
         ));
         assert_eq!(chinese.len(), english.len());
+    }
+
+    /// Every download phase has a render path, and a phase that arrived from
+    /// the banner must be drawable on this page too.
+    #[test]
+    fn the_about_page_renders_every_download_phase() {
+        use rgitui_test_support::ViewTest;
+
+        use super::super::view::SettingsSection;
+        use crate::update_install::{UpdateFailure, UpdatePhase};
+
+        let mut view = ViewTest::open(|window, cx| {
+            rgitui_settings::init_test(cx);
+            super::super::SettingsWindow::new(window, cx)
+        });
+
+        let phases = [
+            UpdatePhase::Downloading { percent: None },
+            UpdatePhase::Downloading { percent: Some(42) },
+            UpdatePhase::Ready {
+                version: "9.9.9".to_string(),
+                path: std::path::PathBuf::from(
+                    "rgitui-update/rgitui-9.9.9-x86_64-windows-setup.exe",
+                ),
+            },
+            UpdatePhase::Failed(UpdateFailure::Network),
+            UpdatePhase::Failed(UpdateFailure::MissingAsset),
+            UpdatePhase::Idle,
+        ];
+
+        for phase in phases {
+            view.app()
+                .update(|cx| crate::update_install::set_phase(cx, phase));
+            view.update(|settings_window, _, cx| {
+                let inner = settings_window.view().clone();
+                inner.update(cx, |view, cx| {
+                    view.nav_mark_from = SettingsSection::About;
+                    view.active_section = SettingsSection::About;
+                    cx.notify();
+                });
+            });
+        }
     }
 
     /// A headless draw of the page. The parser tests cover the data; this

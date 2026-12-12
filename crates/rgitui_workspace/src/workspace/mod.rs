@@ -11,10 +11,11 @@ mod state;
 mod tabs;
 mod undo;
 pub(crate) mod update_checker;
+mod update_download;
 mod workspaces;
 mod worktrees;
 
-pub(crate) use layout::open_editor;
+pub(crate) use layout::{open_editor, open_file_explorer};
 pub(crate) use state::*;
 pub(crate) use undo::{UndoAction, UndoStack};
 
@@ -488,6 +489,8 @@ pub struct Workspace {
     /// The UI font, shared with the settings window through [`crate::ui_font`].
     pub(super) cached_ui_font: crate::ui_font::UiFontCache,
     pub(super) update_notification: Option<UpdateNotification>,
+    /// Repaints the banner as the in-app update download moves through its phases.
+    pub(super) _update_install_subscription: gpui::Subscription,
     pub(super) settings_window: Option<WindowHandle<crate::SettingsWindow>>,
     pub(super) _settings_window_closed_subscription: Option<gpui::Subscription>,
     /// Keeps the [`crate::keymap::KeymapState`] observer alive so `keymap.json`
@@ -685,6 +688,8 @@ impl Workspace {
             layout_save_task: None,
             cached_ui_font: Default::default(),
             update_notification: None,
+            _update_install_subscription: cx
+                .observe_global::<crate::update_install::UpdateInstallState>(|_, cx| cx.notify()),
             settings_window: None,
             _settings_window_closed_subscription: None,
             // Fires on every keymap.json reload, including ones long after startup.
@@ -825,6 +830,11 @@ impl Workspace {
 
     /// Start background tasks like update checking.
     pub fn start_background_tasks(&self, cx: &mut Context<Self>) {
+        // A downloaded installer from an earlier session is stale: the update it
+        // belongs to may already be installed.
+        cx.background_executor()
+            .spawn(async { crate::update_install::cleanup_temp_dir() })
+            .detach();
         // Check for app updates in the background
         update_checker::check_for_updates(cx.entity().downgrade(), cx);
     }
@@ -874,6 +884,12 @@ impl Workspace {
             }
             crate::SettingsWindowAction::Toast(kind, message) => {
                 self.show_toast(message, kind, cx);
+            }
+            crate::SettingsWindowAction::StartUpdateDownload => {
+                self.start_update_download(cx);
+            }
+            crate::SettingsWindowAction::InstallUpdate => {
+                self.install_update_and_restart(cx);
             }
             crate::SettingsWindowAction::AccountConnected { host } => {
                 self.on_settings_changed(cx);

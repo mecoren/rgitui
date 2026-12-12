@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Added
+
+- **Updates download inside the app.** The download button on the About page
+  and in the update banner now fetches the installer itself, shows a progress
+  bar, and offers *Install and Restart* once the file is on disk. Windows runs
+  the installer and quits so it can replace the running build; other platforms
+  open the downloaded file.
+
 ## [0.6.1] - 2026-12-11
 
 A visual and workflow release. The interface moves to one type scale and a

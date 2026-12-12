@@ -22,6 +22,11 @@ pub enum SettingsWindowAction {
     /// An account on `host` was just signed in and verified, so an operation
     /// that failed for want of credentials there can be retried.
     AccountConnected { host: String },
+    /// The About page's download button was clicked. The workspace owns the
+    /// task so closing the settings window does not cancel it.
+    StartUpdateDownload,
+    /// Run the downloaded installer and quit so it can replace the app.
+    InstallUpdate,
 }
 
 /// App-scoped sender for [`SettingsWindowAction`]s. The `Workspace` owns the

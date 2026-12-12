@@ -164,10 +164,21 @@ pub fn check_for_updates(workspace: WeakEntity<Workspace>, cx: &mut Context<Work
     .detach();
 }
 
+/// One downloadable file listed on a GitHub release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReleaseAsset {
+    pub(crate) name: String,
+    pub(crate) url: String,
+    /// Declared size in bytes, or 0 when GitHub did not report one.
+    pub(crate) size: u64,
+}
+
 /// Release info extracted from GitHub's /releases/latest response.
 pub(crate) struct ReleaseInfo {
     pub(crate) version: String,
     pub(crate) html_url: Option<String>,
+    /// The installer for the running platform, when the release publishes one.
+    pub(crate) asset: Option<ReleaseAsset>,
 }
 
 /// The `owner/repo` the update check asks about, taken from the crate's
@@ -248,8 +259,72 @@ pub(crate) async fn fetch_latest_release(
     let version = tag_name.strip_prefix('v').unwrap_or(tag_name).to_string();
 
     let html_url = json["html_url"].as_str().map(|s| s.to_string());
+    let asset = select_release_asset(&json["assets"]);
 
-    Ok(Some(ReleaseInfo { version, html_url }))
+    Ok(Some(ReleaseInfo {
+        version,
+        html_url,
+        asset,
+    }))
+}
+
+/// Asset-name suffix of the installer for the platform this build runs on.
+///
+/// The names come from the release pipeline: `rgitui-<version>-x86_64-windows-setup.exe`
+/// (`release.yml`), `rgitui-<version>-<arch>-macos.dmg` (`script/bundle-mac.sh`),
+/// and `rgitui-<version>-x86_64.AppImage` (`release.yml`).
+pub(crate) fn platform_asset_suffix() -> Option<&'static str> {
+    asset_suffix_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Platform-parameterised so every default build can be tested on one host.
+fn asset_suffix_for(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("windows", "x86_64") => Some("-windows-setup.exe"),
+        ("macos", "aarch64") => Some("-aarch64-macos.dmg"),
+        ("macos", "x86_64") => Some("-x86_64-macos.dmg"),
+        ("linux", "x86_64") => Some("-x86_64.AppImage"),
+        _ => None,
+    }
+}
+
+/// Pick the first release asset that is an installer for this platform.
+fn select_release_asset(assets: &serde_json::Value) -> Option<ReleaseAsset> {
+    select_release_asset_with_suffix(assets, platform_asset_suffix()?)
+}
+
+fn select_release_asset_with_suffix(
+    assets: &serde_json::Value,
+    suffix: &str,
+) -> Option<ReleaseAsset> {
+    assets.as_array()?.iter().find_map(|asset| {
+        let name = asset["name"].as_str()?;
+        let url = asset["browser_download_url"].as_str()?;
+        // The name becomes a file name under the update temp directory, and the
+        // URL is handed to the downloader, so both are checked here where the
+        // release data first enters the process.
+        if !name.ends_with(suffix) || !is_safe_asset_name(name) || !url.starts_with("https://") {
+            return None;
+        }
+        Some(ReleaseAsset {
+            name: name.to_string(),
+            url: url.to_string(),
+            size: asset["size"].as_u64().unwrap_or(0),
+        })
+    })
+}
+
+/// A release asset name must be a plain file name: it is joined onto the update
+/// temp directory, so separators, drive prefixes, and `..` must never get
+/// through.
+pub(crate) fn is_safe_asset_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+'))
 }
 
 #[cfg(test)]
@@ -325,5 +400,117 @@ mod tests {
     #[test]
     fn test_parse_github_repo_rejects_empty() {
         assert_eq!(parse_github_repo(""), None);
+    }
+
+    #[test]
+    fn every_supported_platform_has_an_asset_suffix() {
+        assert_eq!(
+            asset_suffix_for("windows", "x86_64"),
+            Some("-windows-setup.exe")
+        );
+        assert_eq!(
+            asset_suffix_for("macos", "aarch64"),
+            Some("-aarch64-macos.dmg")
+        );
+        assert_eq!(
+            asset_suffix_for("macos", "x86_64"),
+            Some("-x86_64-macos.dmg")
+        );
+        assert_eq!(
+            asset_suffix_for("linux", "x86_64"),
+            Some("-x86_64.AppImage")
+        );
+        // Anything the pipeline does not build must not be offered a download.
+        assert_eq!(asset_suffix_for("linux", "aarch64"), None);
+        assert_eq!(asset_suffix_for("freebsd", "x86_64"), None);
+    }
+
+    fn release_assets() -> serde_json::Value {
+        serde_json::json!([
+            {
+                "name": "rgitui-1.2.3-x86_64-windows.zip",
+                "browser_download_url": "https://example.invalid/rgitui-1.2.3-x86_64-windows.zip",
+                "size": 10
+            },
+            {
+                "name": "rgitui-1.2.3-x86_64-windows-setup.exe",
+                "browser_download_url": "https://example.invalid/rgitui-1.2.3-x86_64-windows-setup.exe",
+                "size": 4242
+            },
+            {
+                "name": "rgitui-1.2.3-aarch64-macos.dmg",
+                "browser_download_url": "https://example.invalid/rgitui-1.2.3-aarch64-macos.dmg",
+                "size": 99
+            }
+        ])
+    }
+
+    #[test]
+    fn the_installer_asset_is_selected_for_the_platform() {
+        let assets = release_assets();
+        let windows = select_release_asset_with_suffix(&assets, "-windows-setup.exe")
+            .expect("windows installer");
+        assert_eq!(windows.name, "rgitui-1.2.3-x86_64-windows-setup.exe");
+        assert_eq!(
+            windows.url,
+            "https://example.invalid/rgitui-1.2.3-x86_64-windows-setup.exe"
+        );
+        assert_eq!(windows.size, 4242);
+
+        // The `.zip` archive must not be mistaken for the installer.
+        assert_eq!(
+            select_release_asset_with_suffix(&assets, "-windows-setup.exe")
+                .map(|asset| asset.name)
+                .as_deref(),
+            Some("rgitui-1.2.3-x86_64-windows-setup.exe")
+        );
+
+        let mac = select_release_asset_with_suffix(&assets, "-aarch64-macos.dmg")
+            .expect("macos disk image");
+        assert_eq!(mac.name, "rgitui-1.2.3-aarch64-macos.dmg");
+    }
+
+    #[test]
+    fn a_release_without_the_platform_installer_offers_no_asset() {
+        assert!(select_release_asset_with_suffix(&release_assets(), "-x86_64.AppImage").is_none());
+        assert!(
+            select_release_asset_with_suffix(&serde_json::json!([]), "-windows-setup.exe")
+                .is_none()
+        );
+        assert!(
+            select_release_asset_with_suffix(&serde_json::Value::Null, "-windows-setup.exe")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_asset_with_an_unsafe_name_or_url_is_skipped() {
+        let assets = serde_json::json!([
+            {
+                "name": "../evil-windows-setup.exe",
+                "browser_download_url": "https://example.invalid/evil.exe",
+                "size": 1
+            },
+            {
+                "name": "rgitui-1.2.3-windows-setup.exe",
+                "browser_download_url": "http://example.invalid/plain-http.exe",
+                "size": 1
+            }
+        ]);
+        assert!(select_release_asset_with_suffix(&assets, "-windows-setup.exe").is_none());
+    }
+
+    #[test]
+    fn asset_names_must_be_plain_file_names() {
+        assert!(is_safe_asset_name("rgitui-1.2.3-x86_64-windows-setup.exe"));
+        assert!(is_safe_asset_name("rgitui_1.2.3.AppImage"));
+        assert!(!is_safe_asset_name(""));
+        assert!(!is_safe_asset_name("."));
+        assert!(!is_safe_asset_name(".."));
+        assert!(!is_safe_asset_name("C:evil.exe"));
+        assert!(!is_safe_asset_name("a/b.exe"));
+        assert!(!is_safe_asset_name("a\\b.exe"));
+        assert!(!is_safe_asset_name("with space.exe"));
+        assert!(!is_safe_asset_name(&"a".repeat(129)));
     }
 }

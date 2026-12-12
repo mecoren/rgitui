@@ -798,6 +798,11 @@ impl SettingsView {
         })
         .detach();
 
+        // The update download runs on the workspace; the About page shows its
+        // progress, so it has to repaint when the phase moves.
+        cx.observe_global::<crate::update_install::UpdateInstallState>(|_, cx| cx.notify())
+            .detach();
+
         // Reopen on the page the user last had open.
         let active_section = settings
             .settings_window_page

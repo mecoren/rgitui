@@ -55,6 +55,7 @@ mod title_bar;
 mod toast;
 mod toolbar;
 mod ui_font;
+mod update_install;
 mod workspace;
 mod workspace_dialog;
 mod workspace_home;

@@ -11,6 +11,7 @@ use rgitui_ui::{
 };
 
 use crate::keymap;
+use crate::update_install::{self, UpdatePhase};
 use crate::{CommandId, PanelToggles, RunningOperation, StatusBar, TitleBar, ToastKind};
 
 use super::tabs::TabDrag;
@@ -1974,20 +1975,110 @@ impl Workspace {
     }
 
     /// Persistent banner shown when the update checker has found a newer
-    /// release. Contains a "Download" button that opens the release URL and
-    /// an "X" button to dismiss for the remainder of the session.
+    /// release. The download runs inside the app: the banner shows its progress
+    /// and turns into the install action once the installer is on disk. The "X"
+    /// dismisses it for the remainder of the session without cancelling the
+    /// download, which the About page keeps showing.
     pub(super) fn render_update_banner(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let update = self.update_notification.as_ref()?.clone();
+        let phase = update_install::phase(cx);
         let accent = cx.status().info;
         let bg = cx.status().info_background;
+        let colors = cx.colors().clone();
         let release_url = SharedString::from(update.release_url.clone());
-        let message = t!(
-            "workspace.update.available",
-            latest = update.latest_version,
-            current = update.current_version
-        );
-
         let url_for_open = update.release_url.clone();
+        let latest = update.latest_version.clone();
+
+        let message = match &phase {
+            UpdatePhase::Downloading {
+                percent: Some(percent),
+            } => t!(
+                "workspace.update.downloading",
+                latest = latest.clone(),
+                percent = percent.to_string()
+            ),
+            UpdatePhase::Downloading { percent: None } => t!("update.downloading_unknown"),
+            UpdatePhase::Ready { .. } => {
+                t!("workspace.update.ready", latest = latest.clone())
+            }
+            UpdatePhase::Failed(failure) => failure.message(),
+            UpdatePhase::Idle => t!(
+                "workspace.update.available",
+                latest = latest.clone(),
+                current = update.current_version.clone()
+            ),
+        };
+
+        let progress = match &phase {
+            UpdatePhase::Downloading { percent } => {
+                Some(update_install::progress_bar(&colors, *percent))
+            }
+            _ => None,
+        };
+
+        let mut actions = div().h_flex().items_center().gap(px(8.));
+        actions = match phase {
+            UpdatePhase::Idle => actions.child(
+                Button::new("update-download", t!("workspace.update.download"))
+                    .size(ButtonSize::Compact)
+                    .style(ButtonStyle::Filled)
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.start_update_download(cx)),
+                    ),
+            ),
+            UpdatePhase::Downloading { .. } => actions.child(
+                Button::new("update-downloading", t!("workspace.update.download"))
+                    .size(ButtonSize::Compact)
+                    .style(ButtonStyle::Filled)
+                    .disabled(true),
+            ),
+            UpdatePhase::Ready { path, .. } => {
+                let reveal = path.clone();
+                actions = actions.child(
+                    Button::new("update-reveal", t!("workspace.update.reveal"))
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Outlined)
+                        .on_click(move |_, _, _| update_install::reveal_artifact(&reveal)),
+                );
+                if cfg!(target_os = "windows") {
+                    actions.child(
+                        Button::new("update-install", t!("workspace.update.install"))
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Filled)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.install_update_and_restart(cx)
+                            })),
+                    )
+                } else {
+                    actions.child(
+                        Button::new("update-open", t!("workspace.update.open_file"))
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Filled)
+                            .on_click(move |_, _, _| update_install::open_artifact(&path)),
+                    )
+                }
+            }
+            UpdatePhase::Failed(_) => actions.child(
+                Button::new("update-retry", t!("workspace.update.retry"))
+                    .size(ButtonSize::Compact)
+                    .style(ButtonStyle::Outlined)
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.start_update_download(cx)),
+                    ),
+            ),
+        };
+
+        let release_link = div()
+            .id("update-release-link")
+            .min_w_0()
+            .cursor_pointer()
+            .on_click(move |_, _, app| app.open_url(&url_for_open))
+            .child(
+                Label::new(release_url)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted)
+                    .truncate(),
+            );
 
         Some(
             div()
@@ -2011,27 +2102,17 @@ impl Workspace {
                         .v_flex()
                         .min_w_0()
                         .flex_1()
+                        .gap(px(2.))
                         .child(
                             Label::new(message)
                                 .size(LabelSize::Small)
                                 .weight(gpui::FontWeight::SEMIBOLD)
                                 .truncate(),
                         )
-                        .child(
-                            Label::new(release_url)
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted)
-                                .truncate(),
-                        ),
+                        .child(release_link)
+                        .when_some(progress, |el, bar| el.child(bar)),
                 )
-                .child(
-                    Button::new("update-download", t!("workspace.update.download"))
-                        .size(ButtonSize::Compact)
-                        .style(ButtonStyle::Filled)
-                        .on_click(cx.listener(move |_this, _: &ClickEvent, _, cx| {
-                            cx.open_url(&url_for_open);
-                        })),
-                )
+                .child(actions)
                 .child(
                     IconButton::new("update-dismiss", IconName::X)
                         .size(ButtonSize::Compact)
