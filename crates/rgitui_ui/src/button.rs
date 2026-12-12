@@ -5,7 +5,7 @@ use gpui::{
 };
 use rgitui_theme::{ActiveTheme, Color, Radius, StyledExt};
 
-use crate::{Icon, IconName, IconSize, Label, LabelSize, Tooltip};
+use crate::{hover_face, transparent, Face, Icon, IconName, IconSize, Label, LabelSize, Tooltip};
 
 /// A tooltip factory closure matching GPUI's native `.tooltip()` signature.
 type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
@@ -255,7 +255,7 @@ impl ParentElement for ButtonLike {
 }
 
 impl RenderOnce for ButtonLike {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.colors();
         let resolved = self.style.colors(cx);
 
@@ -268,11 +268,33 @@ impl RenderOnce for ButtonLike {
             ButtonSize::None => (px(4.), px(4.)),
         };
 
+        // The faces the button eases between: at rest, under the pointer and
+        // held down. A selected ghost button keeps its selected face under the
+        // pointer, which hover would otherwise hide, and a disabled one has a
+        // single face it never leaves.
+        let face = if self.disabled {
+            let still = if self.style.is_solid() {
+                colors.element_disabled
+            } else {
+                transparent(resolved.hover)
+            };
+            Face::still(still)
+        } else if self.selected && !self.style.is_solid() {
+            let selected = colors.ghost_element_selected;
+            Face::new(selected, selected, resolved.active.unwrap_or(selected))
+        } else {
+            let rest = resolved
+                .background
+                .unwrap_or_else(|| transparent(resolved.hover));
+            let hover = resolved.hover.unwrap_or(rest);
+            Face::new(rest, hover, resolved.active.unwrap_or(hover))
+        };
+
         // Every style carries a 1px border, transparent unless the style draws
         // one, so the keyboard focus ring can recolour it without shifting the
         // content by a pixel when focus arrives.
         let mut container = div()
-            .id(self.id)
+            .id(self.id.clone())
             .relative()
             .h_flex()
             .h(height)
@@ -301,25 +323,13 @@ impl RenderOnce for ButtonLike {
             // colour and the pointer to not-allowed. Ghost styles are not also
             // faded: the disabled colour is already the dimmest readable tone,
             // and halving it made labels such as "Create PR" all but vanish.
-            if self.style.is_solid() {
-                container = container.bg(colors.element_disabled);
-                if resolved.border.is_some() {
-                    container = container.border_color(colors.border_disabled);
-                }
+            if resolved.border.is_some() {
+                container = container.border_color(colors.border_disabled);
             }
             container = container
                 .text_color(colors.text_disabled)
                 .cursor_not_allowed();
         } else {
-            let background = if self.selected && !self.style.is_solid() {
-                Some(colors.ghost_element_selected)
-            } else {
-                resolved.background
-            };
-            if let Some(background) = background {
-                container = container.bg(background);
-            }
-
             container = container.cursor(CursorStyle::PointingHand);
 
             container = if self.style == ButtonStyle::Primary {
@@ -340,22 +350,6 @@ impl RenderOnce for ButtonLike {
             } else {
                 let focus_color = colors.border_focused;
                 container.focus_visible(move |s: StyleRefinement| s.border_color(focus_color))
-            };
-
-            // A selected ghost button keeps its selected background under the
-            // pointer; hover would otherwise hide the state it is showing.
-            let hover = if self.selected && !self.style.is_solid() {
-                None
-            } else {
-                resolved.hover
-            };
-            container = match (hover, resolved.active) {
-                (Some(hover), Some(active)) => container
-                    .hover(move |s| s.bg(hover))
-                    .active(move |s| s.bg(active)),
-                (Some(hover), None) => container.hover(move |s| s.bg(hover)),
-                (None, Some(active)) => container.active(move |s| s.bg(active)),
-                (None, None) => container,
             };
 
             if let Some(on_click) = self.on_click {
@@ -385,7 +379,9 @@ impl RenderOnce for ButtonLike {
             container = container.tooltip(move |window, cx| tooltip(window, cx));
         }
 
-        container
+        // The face eases between rest, hover and press rather than snapping
+        // between them, as Argus's controls do.
+        hover_face(container, self.id, face, window, cx)
     }
 }
 
@@ -662,5 +658,111 @@ impl RenderOnce for IconButton {
         }
 
         base.child(icon_el)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui::{div, point, px, Context, MouseButton, ParentElement, Render};
+    use rgitui_test_support::ViewTest;
+
+    use super::*;
+
+    /// A page holding one button at its top-left corner.
+    struct Page;
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Button::new("save", "Save").on_click(|_, _, _| {}))
+        }
+    }
+
+    /// A page with the pointer parked away from its button: a fresh window
+    /// starts with the pointer at the top-left corner, on top of it.
+    fn open() -> ViewTest<Page> {
+        let mut view = ViewTest::open(|_, _| Page);
+        view.app().run_until_parked();
+        view.simulate_mouse_move(point(px(600.), px(400.)));
+        view.app().run_until_parked();
+        view.app().advance_clock(Duration::from_millis(500));
+        let _ = next_frame(&mut view);
+        view
+    }
+
+    /// Delivers the next frame and reports how many frame callbacks were
+    /// waiting for it: zero means nothing asked to be drawn again.
+    fn next_frame(view: &mut ViewTest<Page>) -> usize {
+        let callbacks = view.update(|_, window, cx| window.simulate_next_frame(cx));
+        view.app().run_until_parked();
+        callbacks
+    }
+
+    fn point_at_button(view: &mut ViewTest<Page>) {
+        view.simulate_mouse_move(point(px(10.), px(10.)));
+        view.app().run_until_parked();
+    }
+
+    #[test]
+    fn a_button_at_rest_asks_for_no_frames() {
+        let mut view = open();
+        assert_eq!(next_frame(&mut view), 0, "an idle button stays idle");
+    }
+
+    #[test]
+    fn the_face_eases_in_under_the_pointer_and_out_again() {
+        let mut view = open();
+
+        point_at_button(&mut view);
+        assert!(next_frame(&mut view) > 0, "hovering starts the face easing");
+
+        // The spring settles, and the button stops asking to be drawn.
+        view.app().advance_clock(Duration::from_millis(500));
+        next_frame(&mut view);
+        assert_eq!(next_frame(&mut view), 0, "the face comes to rest");
+
+        view.simulate_mouse_move(point(px(600.), px(400.)));
+        view.app().run_until_parked();
+        assert!(next_frame(&mut view) > 0, "leaving eases the face back out");
+    }
+
+    #[test]
+    fn holding_the_button_down_eases_it_into_its_press() {
+        let mut view = open();
+        point_at_button(&mut view);
+        view.app().advance_clock(Duration::from_millis(500));
+        next_frame(&mut view);
+        assert_eq!(next_frame(&mut view), 0);
+
+        view.simulate_mouse_down(point(px(10.), px(10.)), MouseButton::Left);
+        view.app().run_until_parked();
+        assert!(next_frame(&mut view) > 0, "a press eases the face down");
+
+        view.simulate_mouse_up(point(px(10.), px(10.)), MouseButton::Left);
+        view.app().run_until_parked();
+        assert!(next_frame(&mut view) > 0, "letting go eases it back up");
+    }
+
+    #[test]
+    fn a_disabled_button_never_animates() {
+        struct Disabled;
+
+        impl Render for Disabled {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(Button::new("save", "Save").disabled(true))
+            }
+        }
+
+        let mut view = ViewTest::open(|_, _| Disabled);
+        view.app().run_until_parked();
+        view.simulate_mouse_move(point(px(10.), px(10.)));
+        view.app().run_until_parked();
+        let callbacks = view.update(|_, window, cx| window.simulate_next_frame(cx));
+        assert_eq!(callbacks, 0);
     }
 }

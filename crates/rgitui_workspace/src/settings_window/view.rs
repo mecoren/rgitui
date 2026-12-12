@@ -26,8 +26,8 @@ use rgitui_settings::{
 };
 use rgitui_theme::{motion, ActiveTheme, Color, MotionDuration, MotionEasing, StyledExt};
 use rgitui_ui::{
-    scrollable, Button, ButtonSize, ButtonStyle, CheckState, Checkbox, ConnectionState, Icon,
-    IconName, IconSize, Label, LabelSize, Picker, Scrollbar, TextInput, TextInputEvent,
+    scrollable, Button, ButtonSize, ButtonStyle, ConnectionState, Icon, IconName, IconSize, Label,
+    LabelSize, Picker, Scrollbar, Switch, TextInput, TextInputEvent,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -499,14 +499,18 @@ pub struct SettingsView {
     // General state
     /// Auto-fetch interval, chosen from a dropdown rather than a pill row.
     auto_fetch_select: Entity<rgitui_ui::Select>,
+    /// Local refresh interval; same choices and shape as the auto-fetch one.
+    auto_refresh_select: Entity<rgitui_ui::Select>,
     max_recent_repos: usize,
     pub(super) compactness: Compactness,
     pub(super) font_size: u32,
     pub(super) graph_style: GraphStyle,
     pub(super) graph_node_style: GraphNodeStyle,
     pub(super) reduce_motion: bool,
+    pub(super) mica_backdrop: bool,
     pub(super) show_subject_column: bool,
     auto_fetch_interval: AutoFetchInterval,
+    auto_refresh_interval: AutoFetchInterval,
     pull_local_changes: PullLocalChanges,
     confirm_destructive_operations: bool,
     confirm_close_tab: bool,
@@ -636,6 +640,33 @@ impl SettingsView {
                     // than silently resetting the user's choice.
                     if let Ok(interval) = id.parse::<AutoFetchInterval>() {
                         this.auto_fetch_interval = interval;
+                        this.save_settings(cx);
+                    }
+                }
+            },
+        )
+        .detach();
+
+        let auto_refresh_select = cx.new(|cx| {
+            let mut select = rgitui_ui::Select::new("auto-refresh-select", cx);
+            select.set_options(
+                AutoFetchInterval::ALL
+                    .iter()
+                    .map(|interval| {
+                        rgitui_ui::SelectOption::new(interval.to_string(), interval.to_string())
+                    })
+                    .collect(),
+                cx,
+            );
+            select.set_selected(Some(settings.auto_refresh_interval.to_string().into()), cx);
+            select
+        });
+        cx.subscribe(
+            &auto_refresh_select,
+            |this: &mut Self, _, event: &rgitui_ui::SelectEvent, cx| {
+                if let rgitui_ui::SelectEvent::Changed(id) = event {
+                    if let Ok(interval) = id.parse::<AutoFetchInterval>() {
+                        this.auto_refresh_interval = interval;
                         this.save_settings(cx);
                     }
                 }
@@ -853,9 +884,12 @@ impl SettingsView {
             graph_style: settings.graph_style,
             graph_node_style: settings.graph_node_style,
             reduce_motion: settings.reduce_motion,
+            mica_backdrop: settings.mica_backdrop,
             show_subject_column: settings.show_subject_column,
             auto_fetch_interval: settings.auto_fetch_interval,
             auto_fetch_select,
+            auto_refresh_interval: settings.auto_refresh_interval,
+            auto_refresh_select,
             pull_local_changes: settings.pull_local_changes,
             confirm_destructive_operations: settings.confirm_destructive_operations,
             confirm_close_tab: settings.confirm_close_tab,
@@ -900,8 +934,10 @@ impl SettingsView {
             self.graph_style = s.graph_style;
             self.graph_node_style = s.graph_node_style;
             self.reduce_motion = s.reduce_motion;
+            self.mica_backdrop = s.mica_backdrop;
             self.show_subject_column = s.show_subject_column;
             self.auto_fetch_interval = s.auto_fetch_interval;
+            self.auto_refresh_interval = s.auto_refresh_interval;
             self.pull_local_changes = s.pull_local_changes;
             self.confirm_destructive_operations = s.confirm_destructive_operations;
             self.confirm_close_tab = s.confirm_close_tab;
@@ -934,6 +970,10 @@ impl SettingsView {
         self.reload_ai_message_editors(cx);
         let interval = self.auto_fetch_interval.to_string();
         self.auto_fetch_select.update(cx, |select, cx| {
+            select.set_selected(Some(interval.into()), cx)
+        });
+        let interval = self.auto_refresh_interval.to_string();
+        self.auto_refresh_select.update(cx, |select, cx| {
             select.set_selected(Some(interval.into()), cx)
         });
         // A window reopened on the AI page shows it as navigating there does,
@@ -1032,12 +1072,17 @@ impl SettingsView {
         if self.dismiss_model_picker(cx) {
             return true;
         }
-        let select_open = self.auto_fetch_select.read(cx).is_open();
-        if select_open {
+        let fetch_open = self.auto_fetch_select.read(cx).is_open();
+        if fetch_open {
             self.auto_fetch_select
                 .update(cx, |select, cx| select.close(cx));
         }
-        select_open
+        let refresh_open = self.auto_refresh_select.read(cx).is_open();
+        if refresh_open {
+            self.auto_refresh_select
+                .update(cx, |select, cx| select.close(cx));
+        }
+        fetch_open || refresh_open
     }
 
     /// Commit any text fields that have not yet been submitted via Enter and
@@ -1103,8 +1148,10 @@ impl SettingsView {
             state.settings_mut().graph_style = self.graph_style;
             state.settings_mut().graph_node_style = self.graph_node_style;
             state.settings_mut().reduce_motion = self.reduce_motion;
+            state.settings_mut().mica_backdrop = self.mica_backdrop;
             state.settings_mut().show_subject_column = self.show_subject_column;
             state.settings_mut().auto_fetch_interval = self.auto_fetch_interval;
+            state.settings_mut().auto_refresh_interval = self.auto_refresh_interval;
             state.settings_mut().pull_local_changes = self.pull_local_changes;
             state.settings_mut().confirm_destructive_operations =
                 self.confirm_destructive_operations;
@@ -1232,6 +1279,22 @@ impl SettingsView {
             .gap(px(2.))
             .child(Label::new(title).body())
             .child(Label::new(description).caption().color(Color::Muted))
+    }
+
+    /// A setting's label with its control at the end of the row, the control
+    /// keeping its own width instead of stretching across the card.
+    pub(super) fn setting_control_row(
+        label: impl IntoElement,
+        control: impl IntoElement,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .gap(px(16.))
+            .child(div().flex_1().min_w_0().child(label))
+            .child(control)
     }
 
     // ── Helper: pill toggle group ───────────────────────────────────────
@@ -1815,6 +1878,20 @@ impl SettingsView {
 
         section = section.child(Self::section_divider(cx));
 
+        // Auto-refresh interval card (local)
+        let mut refresh_card = Self::setting_card(cx);
+        refresh_card = refresh_card.child(
+            div()
+                .v_flex()
+                .gap(px(8.))
+                .child(Self::setting_label(
+                    t!("settings.auto_refresh.title"),
+                    t!("settings.auto_refresh.description"),
+                ))
+                .child(self.auto_refresh_select.clone()),
+        );
+        section = section.child(refresh_card);
+
         // Auto-fetch interval card
         let mut fetch_card = Self::setting_card(cx);
         fetch_card = fetch_card.child(
@@ -1890,21 +1967,13 @@ impl SettingsView {
                         ),
                 )
                 .child(
-                    Checkbox::new(
-                        "confirm-destructive-toggle",
-                        if confirm_destructive {
-                            CheckState::Checked
-                        } else {
-                            CheckState::Unchecked
-                        },
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
+                    Switch::new("confirm-destructive-toggle", confirm_destructive).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.confirm_destructive_operations =
                                 !this.confirm_destructive_operations;
                             this.save_settings(cx);
-                        },
-                    )),
+                        }),
+                    ),
                 ),
         );
         section = section.child(confirm_card);
@@ -1931,20 +2000,12 @@ impl SettingsView {
                         ),
                 )
                 .child(
-                    Checkbox::new(
-                        "confirm-close-tab-toggle",
-                        if confirm_close_tab {
-                            CheckState::Checked
-                        } else {
-                            CheckState::Unchecked
-                        },
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
+                    Switch::new("confirm-close-tab-toggle", confirm_close_tab).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.confirm_close_tab = !this.confirm_close_tab;
                             this.save_settings(cx);
-                        },
-                    )),
+                        }),
+                    ),
                 ),
         );
         section = section.child(confirm_tab_card);
@@ -1971,20 +2032,12 @@ impl SettingsView {
                         ),
                 )
                 .child(
-                    Checkbox::new(
-                        "auto-check-updates-toggle",
-                        if auto_check_updates {
-                            CheckState::Checked
-                        } else {
-                            CheckState::Unchecked
-                        },
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
+                    Switch::new("auto-check-updates-toggle", auto_check_updates).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.auto_check_updates = !this.auto_check_updates;
                             this.save_settings(cx);
-                        },
-                    )),
+                        }),
+                    ),
                 ),
         );
         section = section.child(updates_card);
@@ -2011,20 +2064,12 @@ impl SettingsView {
                         ),
                 )
                 .child(
-                    Checkbox::new(
-                        "watch-all-worktrees-toggle",
-                        if watch_all_worktrees {
-                            CheckState::Checked
-                        } else {
-                            CheckState::Unchecked
-                        },
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
+                    Switch::new("watch-all-worktrees-toggle", watch_all_worktrees).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.watch_all_worktrees = !this.watch_all_worktrees;
                             this.save_settings(cx);
-                        },
-                    )),
+                        }),
+                    ),
                 ),
         );
         section = section.child(watch_card);

@@ -221,7 +221,8 @@ fn repo_has_worktree_changes(repo: &Repository) -> Result<bool> {
         .recurse_untracked_dirs(false)
         .include_ignored(false)
         .include_unmodified(false);
-    Ok(!repo.statuses(Some(&mut opts))?.is_empty())
+    let statuses = repo.statuses(Some(&mut opts))?;
+    Ok(crate::sparse::StatusFilter::new(repo, &statuses).count(&statuses) > 0)
 }
 
 fn ensure_clean_worktree(repo: &Repository, operation: Message) -> Result<()> {
@@ -2654,5 +2655,20 @@ mod tests {
             super::commit_count_cached(repo.path(), Some(head), &caches),
             Some((head, 99))
         );
+    }
+}
+
+#[cfg(test)]
+mod sparse_checkout_tests {
+    use crate::sparse::test_support::sparse_repo;
+
+    #[test]
+    fn a_clean_sparse_checkout_has_no_worktree_changes() {
+        let repo = sparse_repo();
+        let git2_repo = git2::Repository::open(repo.path()).unwrap();
+        assert!(!super::repo_has_worktree_changes(&git2_repo).unwrap());
+
+        repo.write_file("keep/a.txt", "changed\n");
+        assert!(super::repo_has_worktree_changes(&git2_repo).unwrap());
     }
 }

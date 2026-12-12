@@ -1,12 +1,14 @@
-//! The workspace's side of the network work nobody asked for in the moment:
-//! which GitHub panel is on screen, whether the window is in front, and the
-//! automatic fetch.
+//! The workspace's side of the work nobody asked for in the moment: which
+//! GitHub panel is on screen, whether the window is in front, the automatic
+//! fetch, and the automatic local refresh.
 //!
 //! GitHub panels talk to GitHub only while they are shown, so the workspace
 //! tells them when that changes. The automatic fetch runs on the interval the
 //! settings name, for the active tab only, and stays quiet: it raises no
 //! success toast, reports a failure once rather than every interval, and stops
-//! asking once git says the credentials were refused.
+//! asking once git says the credentials were refused. The automatic refresh
+//! re-reads the active tab's working tree and refs on its own interval, as a
+//! fallback for changes the filesystem watcher never reports.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -19,8 +21,8 @@ use rgitui_settings::AutoFetchInterval;
 
 use super::{RightPanelMode, Workspace};
 
-/// How often to fetch for `interval`, or `None` when it is off.
-pub(super) fn auto_fetch_period(interval: AutoFetchInterval) -> Option<Duration> {
+/// How often to run `interval`, or `None` when it is off.
+pub(super) fn interval_period(interval: AutoFetchInterval) -> Option<Duration> {
     let minutes = match interval {
         AutoFetchInterval::Disabled => return None,
         AutoFetchInterval::OneMinute => 1,
@@ -180,6 +182,7 @@ pub(crate) struct NetworkActivity {
     visible_panel: Option<EntityId>,
     repos: HashMap<EntityId, RepoNetworkState>,
     auto_fetch: Option<(Duration, Task<()>)>,
+    auto_refresh: Option<(Duration, Task<()>)>,
 }
 
 impl Default for NetworkActivity {
@@ -191,6 +194,7 @@ impl Default for NetworkActivity {
             visible_panel: None,
             repos: HashMap::new(),
             auto_fetch: None,
+            auto_refresh: None,
         }
     }
 }
@@ -198,7 +202,7 @@ impl Default for NetworkActivity {
 impl Workspace {
     /// Called on every render: keeps the GitHub panels told whether they are
     /// on screen, watches the window come and go, and keeps the automatic
-    /// fetch on the interval the settings name.
+    /// fetch and local refresh on the intervals the settings name.
     pub(super) fn track_network_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.network.window_subscription.is_none() {
             let active = window.is_window_active();
@@ -225,6 +229,7 @@ impl Workspace {
         }
 
         self.sync_auto_fetch_timer(cx);
+        self.sync_auto_refresh_timer(cx);
     }
 
     /// Tell every tab's GitHub panels whether they are the one on screen.
@@ -256,7 +261,7 @@ impl Workspace {
     fn sync_auto_fetch_timer(&mut self, cx: &mut Context<Self>) {
         let period = cx
             .try_global::<rgitui_settings::SettingsState>()
-            .and_then(|state| auto_fetch_period(state.settings().auto_fetch_interval));
+            .and_then(|state| interval_period(state.settings().auto_fetch_interval));
         if period == self.network.auto_fetch.as_ref().map(|(period, _)| *period) {
             return;
         }
@@ -300,6 +305,57 @@ impl Workspace {
         self.network.active_since_last_fetch = self.network.window_active;
         project
             .update(cx, |project, cx| project.fetch_default_at(&worktree, cx))
+            .detach();
+    }
+
+    fn sync_auto_refresh_timer(&mut self, cx: &mut Context<Self>) {
+        let period = cx
+            .try_global::<rgitui_settings::SettingsState>()
+            .and_then(|state| interval_period(state.settings().auto_refresh_interval));
+        if period
+            == self
+                .network
+                .auto_refresh
+                .as_ref()
+                .map(|(period, _)| *period)
+        {
+            return;
+        }
+        self.network.auto_refresh = period.map(|period| {
+            let task = cx.spawn(async move |this, cx: &mut gpui::AsyncApp| loop {
+                cx.background_executor().timer(period).await;
+                if this
+                    .update(cx, |workspace, cx| workspace.auto_refresh_tick(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            });
+            (period, task)
+        });
+    }
+
+    /// Re-read the active tab's working tree and refs, for a repository whose
+    /// changes the filesystem watcher did not report. Nothing is fetched.
+    fn auto_refresh_tick(&mut self, cx: &mut Context<Self>) {
+        if !self.network.window_active {
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let project = tab.project.clone();
+        if self
+            .operations
+            .active_operations
+            .iter()
+            .any(|operation| operation.project == project.entity_id())
+        {
+            return;
+        }
+        log::debug!("auto-refresh: {}", tab.effective_repo_path(cx).display());
+        project
+            .update(cx, |project, cx| project.refresh(cx))
             .detach();
     }
 
@@ -352,13 +408,13 @@ mod tests {
 
     #[test]
     fn the_intervals_are_the_ones_settings_offers() {
-        assert_eq!(auto_fetch_period(AutoFetchInterval::Disabled), None);
+        assert_eq!(interval_period(AutoFetchInterval::Disabled), None);
         assert_eq!(
-            auto_fetch_period(AutoFetchInterval::OneMinute),
+            interval_period(AutoFetchInterval::OneMinute),
             Some(Duration::from_secs(60))
         );
         assert_eq!(
-            auto_fetch_period(AutoFetchInterval::ThirtyMinutes),
+            interval_period(AutoFetchInterval::ThirtyMinutes),
             Some(Duration::from_secs(1800))
         );
     }

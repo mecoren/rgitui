@@ -14,7 +14,7 @@ use rgitui_settings::{
     SettingsState, TabWidth, WhitespaceDisplay, WordDiff, AUTO_SYNTAX_THEME,
 };
 use rgitui_theme::{Color, StyledExt};
-use rgitui_ui::{CheckState, Checkbox, Label, LabelSize, Select, SelectEvent, SelectOption};
+use rgitui_ui::{Label, LabelSize, Select, SelectEvent, SelectOption, Switch};
 
 use super::view::SettingsView;
 
@@ -97,7 +97,26 @@ impl DiffPageState {
 }
 
 impl SettingsView {
-    /// A setting turned on and off by a checkbox at the end of its row.
+    /// The title and one-line description that start a row on this page.
+    fn diff_row_label(title: SharedString, description: SharedString) -> gpui::Div {
+        div()
+            .v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(2.))
+            .child(
+                Label::new(title)
+                    .size(LabelSize::Small)
+                    .weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                Label::new(description)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+    }
+
+    /// A setting turned on and off by a switch at the end of its row.
     fn diff_toggle_row(
         id: &'static str,
         title: SharedString,
@@ -109,37 +128,14 @@ impl SettingsView {
             .h_flex()
             .w_full()
             .items_center()
+            .child(Self::diff_row_label(title, description))
             .child(
-                div()
-                    .v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        Label::new(title)
-                            .size(LabelSize::Small)
-                            .weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        Label::new(description)
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
-                    ),
-            )
-            .child(
-                Checkbox::new(
-                    id,
-                    if on {
-                        CheckState::Checked
-                    } else {
-                        CheckState::Unchecked
-                    },
-                )
-                .on_click(move |_: &ClickEvent, _, cx| update_diff(cx, toggle)),
+                Switch::new(id, on).on_click(move |_: &ClickEvent, _, cx| update_diff(cx, toggle)),
             )
     }
 
-    /// A setting chosen from a row of pills, under its title and description.
+    /// A setting chosen from a row of pills, which sits at the end of its row
+    /// rather than on a full-width track of its own.
     fn diff_choice_row<T: Copy + PartialEq + 'static>(
         &self,
         id: &str,
@@ -150,9 +146,11 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
-            .v_flex()
-            .gap(px(8.))
-            .child(Self::setting_label(title, description))
+            .h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(16.))
+            .child(Self::diff_row_label(title, description))
             .child(self.pill_group(
                 id,
                 choices,

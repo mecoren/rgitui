@@ -8,6 +8,66 @@
   the installer and quits so it can replace the running build; other platforms
   open the downloaded file.
 
+## [0.6.2] - 2026-12-12
+
+A settings and interaction release. Controls ease between rest, hover and
+press, the settings page draws its toggles as switches, the working tree can
+re-read itself on a timer, the graph shows every ref a commit carries, and
+sparse checkouts no longer look like every left-out file was deleted.
+
+### Added
+
+- **Act on a folder in the change list.** A directory row now offers the
+  stage, unstage and discard actions its file rows do, applied to every file
+  under it, with the file count in the tooltip and, for discard, in the
+  confirmation. Kinds hidden by the header chips and unresolved conflicts
+  are left out.
+- **Edit a remote's URLs.** A remote row gains an edit action for the fetch
+  URL and an optional push URL, reported like every other git operation.
+- **Resize the commit details.** Drag the top edge of the "files changed"
+  bar to give the commit message or the file list more room; double-click it
+  to go back to the automatic split. Neither side can be dragged out of
+  sight, and the split is kept with the other panel sizes.
+- **Auto-refresh interval.** Settings now offers a timer that re-reads the
+  active tab's working tree, branches and commits, for changes the
+  filesystem watcher never reports. Nothing is fetched, and the interval is
+  off by default.
+- **Mica window background is a setting.** The window draws over Mica only
+  while the Appearance setting is on, and turning it off applies to the next
+  frame instead of the next launch. It is off by default.
+
+### Changed
+
+- **Control faces ease under the pointer.** Buttons, the title bar's hints,
+  the status bar's operation message and path, branch-health filters and the
+  copy-SHA button fade between rest, hover and press with a spring instead
+  of snapping, and turn back mid-fade when the pointer leaves.
+- **Settings toggles are switches**, and a setting's control now sits at the
+  end of its row instead of on a track of its own.
+- **Every ref gets its own chip in the graph**, so a pushed branch shows
+  `main` and `origin/main` side by side; the `+N` chip is gone.
+
+### Fixed
+
+- **Sparse checkouts.** In a repository set up with `git sparse-checkout`,
+  every file left out of the working tree was listed as deleted under
+  Unstaged, the repository counted as having uncommitted changes, *Stage
+  All* would have staged all those deletions, and a stash wrote every
+  left-out file back to disk. rgitui now reports what `git status` reports,
+  and in a sparse checkout stashing and checking out go through git itself,
+  which keeps those files out. A sparse stash still reports a missing git
+  identity. (fixes #116)
+- **Selecting text in a diff shows one highlight.** The row under the
+  pointer and the row the drag started on no longer tint on top of the
+  selection.
+- **Tooltips wrap instead of running off the window** when their text does
+  not fit.
+- **One resize handle for every split.** Each handle lights a single centred
+  line instead of filling a band over the border it straddles.
+- **The graph keeps room for five lanes**, so the hash and message columns
+  stop jumping sideways as branches scroll into view, and the commit search
+  field no longer touches the edges of its bar.
+
 ## [0.6.1] - 2026-12-11
 
 A visual and workflow release. The interface moves to one type scale and a
@@ -17,8 +77,19 @@ selection and view options, a home screen and worktree view put your
 repositories in front, and Simplified Chinese is a complete interface
 language. Refreshes, searches and many worktrees cost less.
 
+> **Commits behave as git's do.** Commit hooks (`pre-commit`, `commit-msg`
+> and the rest) now run, so a repository with a slow or failing hook will
+> show it; tick *Skip hooks*, beside *Amend* in the commit panel, to commit
+> without them. Commits are signed whenever your git configuration says to
+> (`commit.gpgsign`), and amending keeps the commit's original author.
+
 ### Added
 
+- **Resize the changed-files list.** Drag the top edge of the "files
+  changed" bar in the commit details to give the message or the file list
+  more room; double-click it to go back to the automatic split. Neither side
+  can be dragged out of sight, and the split is kept with the other panel
+  sizes.
 - **A scrollbar wherever something scrolls.** Only the diff and a few
   sidebar lists had one. The commit list, the Settings pages, dialogs, the
   command palette, pickers and menus, the commit details and the commit
@@ -170,6 +241,23 @@ language. Refreshes, searches and many worktrees cost less.
 
 ### Fixed
 
+- **Sparse checkouts.** In a repository set up with `git sparse-checkout`,
+  every file left out of the working tree was listed as deleted under
+  Unstaged, and the repository counted as having uncommitted changes, which
+  blocked switching branches. *Stage All* would have staged all those
+  deletions, a stash wrote every left-out file back to disk, and checking out
+  a branch that changed a left-out file was refused. rgitui now reports
+  what `git status` reports, *Stage All* leaves those files alone, and in a
+  sparse checkout stashing and checking out go through git itself, which
+  keeps them out. (fixes #116)
+- **Interface polish.** Selecting text in a diff shows one highlight: the
+  row under the pointer and the row the drag started on are no longer tinted
+  on top of it. Long tooltips wrap instead of running off the window, and
+  the AI-commit filter's tooltip says what it shows and what a click does on
+  two short lines. A panel's resize handle lights a single line, not a band
+  over the border. The graph column keeps room for five lanes, so the hash
+  and message columns stop jumping sideways as branches scroll into view.
+  The commit search field no longer touches the edges of its bar.
 - **A stranger's face on your commits.** When an author's email address had
   no Gravatar, rgitui searched GitHub for an account with the same full name
   and showed the first match, so commits by anyone with a common name carried
@@ -1837,7 +1925,8 @@ establishes a feature-complete baseline for day-to-day use.
 - Only x86_64 Windows and Linux, and x86_64/aarch64 macOS are built by CI.
   Other architectures can be compiled locally with `cargo build --release`.
 
-[Unreleased]: https://github.com/noahbclarkson/rgitui/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/noahbclarkson/rgitui/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/noahbclarkson/rgitui/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/noahbclarkson/rgitui/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/noahbclarkson/rgitui/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/noahbclarkson/rgitui/compare/v0.4.1...v0.5.0

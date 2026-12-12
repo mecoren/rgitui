@@ -1,4 +1,5 @@
 /target
+/target-check
 
 # Test output / local screenshots (may leak repo names, paths, tokens)
 test_output/

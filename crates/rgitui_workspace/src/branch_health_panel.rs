@@ -15,7 +15,9 @@ use gpui::{
 use rgitui_git::{BranchInfo, GitProject, GitProjectEvent};
 use rgitui_i18n::t;
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
-use rgitui_ui::{Icon, IconName, IconSize, Label, LabelSize, Scrollbar};
+use rgitui_ui::{
+    hover_face, transparent, Face, Icon, IconName, IconSize, Label, LabelSize, Scrollbar,
+};
 
 use crate::time::format_relative_time_full;
 
@@ -133,7 +135,7 @@ impl BranchHealthPanel {
 }
 
 impl Render for BranchHealthPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.colors().clone();
         let filtered = self.filtered_branches.clone();
         let now = std::time::SystemTime::now()
@@ -149,7 +151,7 @@ impl Render for BranchHealthPanel {
             .v_flex()
             .size_full()
             .bg(colors.panel_background)
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(window, cx))
             .child(
                 uniform_list(
                     "branch-health-list",
@@ -353,8 +355,8 @@ fn compute_branch_stats(branches: &[BranchInfo]) -> (usize, usize, usize, usize)
 impl BranchHealthPanel {
     /// The filters, each carrying its own count, so the counts and the
     /// controls that act on them are one row rather than two.
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let colors = cx.colors();
+    fn render_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let colors = cx.colors().clone();
         let hover_bg = colors.ghost_element_hover;
         let pressed_bg = colors.ghost_element_active;
         let selected_bg = colors.ghost_element_selected;
@@ -386,19 +388,15 @@ impl BranchHealthPanel {
             .border_color(colors.border_variant)
             .children(filters.into_iter().map(|(filter, label, count)| {
                 let active = self.filter == filter;
-                div()
-                    .id(ElementId::Name(
-                        format!("bh-filter-{}", filter.label()).into(),
-                    ))
+                let key = ElementId::Name(format!("bh-filter-{}", filter.label()).into());
+                let el = div()
+                    .id(key.clone())
                     .h_flex()
                     .h(rgitui_theme::rems_from_px(22.))
                     .px_1p5()
                     .gap_1()
                     .rounded_medium()
                     .cursor_pointer()
-                    .when(active, |el| el.bg(selected_bg))
-                    .when(!active, |el| el.hover(move |s| s.bg(hover_bg)))
-                    .active(move |s| s.bg(pressed_bg))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.set_filter(filter.clone(), cx);
                     }))
@@ -411,7 +409,13 @@ impl BranchHealthPanel {
                         Label::new(SharedString::from(count.to_string()))
                             .size(LabelSize::XSmall)
                             .color(Color::Muted),
-                    )
+                    );
+                let face = if active {
+                    Face::new(selected_bg, selected_bg, pressed_bg)
+                } else {
+                    Face::new(transparent(Some(hover_bg)), hover_bg, pressed_bg)
+                };
+                hover_face(el, key, face, window, cx)
             }))
             .into_any_element()
     }

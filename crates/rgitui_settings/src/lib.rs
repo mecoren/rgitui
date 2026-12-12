@@ -537,6 +537,11 @@ pub struct AppSettings {
     pub graph_column_max_width: f32,
     #[serde(default)]
     pub auto_fetch_interval: AutoFetchInterval,
+    /// How often the working tree, refs and commit list are re-read on a timer,
+    /// for changes the filesystem watcher does not see. The same choices as
+    /// [`AppSettings::auto_fetch_interval`]; nothing is fetched.
+    #[serde(default)]
+    pub auto_refresh_interval: AutoFetchInterval,
     /// What Pull does when tracked files have uncommitted changes.
     #[serde(default)]
     pub pull_local_changes: PullLocalChanges,
@@ -571,6 +576,11 @@ pub struct AppSettings {
     /// which every animation in the app respects.
     #[serde(default)]
     pub reduce_motion: bool,
+    /// Draw the window over the Windows 11 Mica material. Off by default:
+    /// paints the theme's opaque background, and stops DWM compositing the
+    /// backdrop. Ignored on systems that cannot draw Mica.
+    #[serde(default = "default_mica_backdrop")]
+    pub mica_backdrop: bool,
     /// Last known position/size of the standalone Settings window. Restored
     /// on next open if the saved origin still falls within a connected display.
     #[serde(default)]
@@ -665,6 +675,10 @@ fn default_auto_check_updates() -> bool {
     true
 }
 
+fn default_mica_backdrop() -> bool {
+    false
+}
+
 fn default_commit_limit() -> usize {
     1000
 }
@@ -732,6 +746,11 @@ pub struct LayoutSettings {
     /// The sidebar sections left open, by id, or `None` for the defaults.
     #[serde(default)]
     pub sidebar_sections: Option<Vec<String>>,
+    /// How tall the commit details above the changed-files list are, in
+    /// logical pixels, when dragged; `None` splits the details panel
+    /// automatically.
+    #[serde(default)]
+    pub detail_metadata_height: Option<f32>,
 }
 
 fn default_sidebar_width() -> f32 {
@@ -759,6 +778,7 @@ impl Default for LayoutSettings {
             right_panel_hidden: false,
             right_panel_tab: RightPanelTab::default(),
             sidebar_sections: None,
+            detail_metadata_height: None,
         }
     }
 }
@@ -1475,6 +1495,7 @@ impl Default for AppSettings {
             date_column_width: default_date_column_width(),
             graph_column_max_width: default_graph_column_max_width(),
             auto_fetch_interval: AutoFetchInterval::default(),
+            auto_refresh_interval: AutoFetchInterval::default(),
             pull_local_changes: PullLocalChanges::default(),
             confirm_destructive_operations: default_confirm_destructive(),
             confirm_close_tab: false,
@@ -1485,6 +1506,7 @@ impl Default for AppSettings {
             agent_patterns: Vec::new(),
             show_change_line_stats: false,
             reduce_motion: false,
+            mica_backdrop: default_mica_backdrop(),
             settings_window_bounds: None,
             main_window: None,
             settings_window_page: None,
@@ -3106,6 +3128,21 @@ mod tests {
         .expect("legacy layout parses");
         assert!(!layout.graph_hidden);
         assert_eq!(layout.diff_viewer_height, 500.0);
+    }
+
+    #[test]
+    fn a_layout_without_a_dragged_details_split_loads_with_the_automatic_one() {
+        let restored: LayoutSettings =
+            serde_json::from_str(r#"{"sidebar_width": 300.0}"#).expect("layout parses");
+        assert_eq!(restored.detail_metadata_height, None);
+
+        let dragged = LayoutSettings {
+            detail_metadata_height: Some(240.0),
+            ..LayoutSettings::default()
+        };
+        let json = serde_json::to_string(&dragged).expect("layout serializes");
+        let restored: LayoutSettings = serde_json::from_str(&json).expect("layout parses");
+        assert_eq!(restored, dragged);
     }
 
     #[test]
