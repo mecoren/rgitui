@@ -933,7 +933,6 @@ english_messages! {
     "graph.pending_changes" => "Pending changes",
     "graph.pending_on" => "Pending changes on {branch}",
     "graph.pending_on_detached" => "Pending changes on detached HEAD",
-    "graph.ref.also_on" => "{name}, also on {remotes}",
     "graph.resize_hint" => "Drag to set how wide the graph can grow",
     "graph.search.next" => "Next match",
     "graph.search.placeholder" => "Search commits…",
