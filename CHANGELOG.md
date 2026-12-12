@@ -1,5 +1,65 @@
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-12
+
+A settings and interaction release. Controls ease between rest, hover and
+press, the settings page draws its toggles as switches, the working tree can
+re-read itself on a timer, the graph shows every ref a commit carries, and
+sparse checkouts no longer look like every left-out file was deleted.
+
+### Added
+
+- **Act on a folder in the change list.** A directory row now offers the
+  stage, unstage and discard actions its file rows do, applied to every file
+  under it, with the file count in the tooltip and, for discard, in the
+  confirmation. Kinds hidden by the header chips and unresolved conflicts
+  are left out.
+- **Edit a remote's URLs.** A remote row gains an edit action for the fetch
+  URL and an optional push URL, reported like every other git operation.
+- **Resize the commit details.** Drag the top edge of the "files changed"
+  bar to give the commit message or the file list more room; double-click it
+  to go back to the automatic split. Neither side can be dragged out of
+  sight, and the split is kept with the other panel sizes.
+- **Auto-refresh interval.** Settings now offers a timer that re-reads the
+  active tab's working tree, branches and commits, for changes the
+  filesystem watcher never reports. Nothing is fetched, and the interval is
+  off by default.
+- **Mica window background is a setting.** The window draws over Mica only
+  while the Appearance setting is on, and turning it off applies to the next
+  frame instead of the next launch. It is off by default.
+
+### Changed
+
+- **Control faces ease under the pointer.** Buttons, the title bar's hints,
+  the status bar's operation message and path, branch-health filters and the
+  copy-SHA button fade between rest, hover and press with a spring instead
+  of snapping, and turn back mid-fade when the pointer leaves.
+- **Settings toggles are switches**, and a setting's control now sits at the
+  end of its row instead of on a track of its own.
+- **Every ref gets its own chip in the graph**, so a pushed branch shows
+  `main` and `origin/main` side by side; the `+N` chip is gone.
+
+### Fixed
+
+- **Sparse checkouts.** In a repository set up with `git sparse-checkout`,
+  every file left out of the working tree was listed as deleted under
+  Unstaged, the repository counted as having uncommitted changes, *Stage
+  All* would have staged all those deletions, and a stash wrote every
+  left-out file back to disk. rgitui now reports what `git status` reports,
+  and in a sparse checkout stashing and checking out go through git itself,
+  which keeps those files out. A sparse stash still reports a missing git
+  identity. (fixes #116)
+- **Selecting text in a diff shows one highlight.** The row under the
+  pointer and the row the drag started on no longer tint on top of the
+  selection.
+- **Tooltips wrap instead of running off the window** when their text does
+  not fit.
+- **One resize handle for every split.** Each handle lights a single centred
+  line instead of filling a band over the border it straddles.
+- **The graph keeps room for five lanes**, so the hash and message columns
+  stop jumping sideways as branches scroll into view, and the commit search
+  field no longer touches the edges of its bar.
+
 ## [0.6.1] - 2026-12-11
 
 A visual and workflow release. The interface moves to one type scale and a
