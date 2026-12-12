@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-12
+
+An update and tab-mark release. Updates download inside the app, and the line
+under the selected tab is as wide as its label wherever tabs appear.
+
 ### Added
 
 - **Updates download inside the app.** The download button on the About page
@@ -7,6 +12,15 @@
   bar, and offers *Install and Restart* once the file is on disk. Windows runs
   the installer and quits so it can replace the running build; other platforms
   open the downloaded file.
+
+### Changed
+
+- **The selected tab's mark spans its label.** In the bottom panel, the right
+  panel and the repository strip, the accent line under the active tab is now
+  as wide as the tab's text instead of a 16 px stub, and it still slides
+  between tabs. The repository strip's mark is no longer painted under the
+  active tab's background, and that bar now draws a visible line along its
+  bottom edge.
 
 ## [0.6.2] - 2026-12-12
 
