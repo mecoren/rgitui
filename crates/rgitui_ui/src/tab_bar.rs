@@ -14,20 +14,20 @@ use smallvec::SmallVec;
 
 use crate::{IconButton, IconName};
 
-/// Argus's navigation mark: one 16 × 3 accent bar under the selected tab,
-/// sliding to the next one in 250 ms, rather than each tab drawing its own.
-/// Tab widths follow their labels, so the bar is placed from bounds measured
-/// at prepaint.
-const MARK_WIDTH: f32 = 16.0;
+/// Argus's navigation mark: one accent bar under the selected tab, sliding to
+/// the next one in 250 ms, rather than each tab drawing its own. The bar spans
+/// the tab's label — it is as wide as the text above it, not a fixed stub — so
+/// it is placed from bounds measured at prepaint.
 const MARK_HEIGHT: f32 = 3.0;
 
 struct TabMarkState {
     selected: usize,
-    /// Centers of the strip's children, relative to the first one.
-    centers: Vec<f32>,
+    /// Each tab's label as (left, width) relative to the first tab: the tab's
+    /// bounds with its own horizontal padding taken off.
+    spans: Vec<(f32, f32)>,
     /// The last move, kept so a re-render keeps the running animation
     /// instead of dropping it halfway.
-    slide: Option<(f32, f32)>,
+    slide: Option<((f32, f32), (f32, f32))>,
     epoch: u32,
 }
 
@@ -36,7 +36,8 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
-fn mark_centers(bounds: &[Bounds<Pixels>]) -> Vec<f32> {
+/// The label's (left, width) inside each tab, relative to the first tab.
+fn mark_spans(bounds: &[Bounds<Pixels>], tab_padding: f32) -> Vec<(f32, f32)> {
     // The mark is the strip's first child, so the tabs follow it and the
     // first tab anchors the strip's content origin.
     let Some(first) = bounds.get(1) else {
@@ -44,32 +45,36 @@ fn mark_centers(bounds: &[Bounds<Pixels>]) -> Vec<f32> {
     };
     bounds[1..]
         .iter()
-        .map(|bounds| f32::from(bounds.center().x - first.left()))
+        .map(|bounds| {
+            let left = f32::from(bounds.left() - first.left()) + tab_padding;
+            let width = (f32::from(bounds.size.width) - tab_padding * 2.).max(0.);
+            (left, width)
+        })
         .collect()
 }
 
 fn record_mark(
     key: &'static str,
     active: usize,
-    centers: Vec<f32>,
+    spans: Vec<(f32, f32)>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if centers.is_empty() {
+    if spans.is_empty() {
         return;
     }
     let changed = TAB_MARKS.with(|marks| {
         let mut marks = marks.borrow_mut();
         let state = marks.entry(key).or_insert_with(|| TabMarkState {
             selected: active,
-            centers: centers.clone(),
+            spans: spans.clone(),
             slide: None,
             epoch: 0,
         });
-        if state.centers == centers {
+        if state.spans == spans {
             return false;
         }
-        state.centers = centers;
+        state.spans = spans;
         // A resize mid-slide would leave it aiming at the old spot.
         state.slide = None;
         true
@@ -81,12 +86,14 @@ fn record_mark(
 }
 
 /// Tracks the strip's tab placement after layout and notifies once, so the
-/// mark is drawn at the measured spot on the next frame.
+/// mark is drawn at the measured spot on the next frame. `tab_padding` is a
+/// tab's horizontal padding, which its label does not fill.
 pub fn tab_mark_prepaint(
     key: &'static str,
     active: usize,
+    tab_padding: f32,
 ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
-    move |bounds, window, cx| record_mark(key, active, mark_centers(&bounds), window, cx)
+    move |bounds, window, cx| record_mark(key, active, mark_spans(&bounds, tab_padding), window, cx)
 }
 
 /// The same, for a strip whose tabs scroll sideways: a scrolling div hands
@@ -95,6 +102,7 @@ pub fn tab_mark_prepaint_from_scroll(
     key: &'static str,
     active: usize,
     scroll: &ScrollHandle,
+    tab_padding: f32,
 ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
     let scroll = scroll.clone();
     move |_, window, cx| {
@@ -102,20 +110,26 @@ pub fn tab_mark_prepaint_from_scroll(
         let Some(first) = scroll.bounds_for_item(1) else {
             return;
         };
-        let centers = (1..)
+        let spans = (1..)
             .map_while(|index| scroll.bounds_for_item(index))
-            .map(|bounds| f32::from(bounds.center().x - first.left()))
+            .map(|bounds| {
+                let left = f32::from(bounds.left() - first.left()) + tab_padding;
+                let width = (f32::from(bounds.size.width) - tab_padding * 2.).max(0.);
+                (left, width)
+            })
             .collect();
-        record_mark(key, active, centers, window, cx);
+        record_mark(key, active, spans, window, cx);
     }
 }
 
 /// The navigation mark, to be its strip's first child. `padding` is the
-/// strip's horizontal padding: the first tab starts that far in.
+/// strip's horizontal padding: the first tab starts that far in. `tab_padding`
+/// is a tab's own horizontal padding, which its label does not fill.
 pub fn tab_mark(
     key: &'static str,
     active: usize,
     padding: f32,
+    tab_padding: f32,
     colors: &ThemeColors,
 ) -> AnyElement {
     let (target, slide, epoch) = TAB_MARKS.with(|marks| {
@@ -124,15 +138,15 @@ pub fn tab_mark(
             return (None, None, 0);
         };
         if state.selected != active {
-            let from = state.centers.get(state.selected).copied();
-            let to = state.centers.get(active).copied();
+            let from = state.spans.get(state.selected).copied();
+            let to = state.spans.get(active).copied();
             state.selected = active;
             state.slide = from.zip(to);
             if state.slide.is_some() {
                 state.epoch += 1;
             }
         }
-        (state.centers.get(active).copied(), state.slide, state.epoch)
+        (state.spans.get(active).copied(), state.slide, state.epoch)
     });
 
     let Some(target) = target else {
@@ -141,29 +155,36 @@ pub fn tab_mark(
         return div()
             .absolute()
             .bottom(px(2.))
-            .w(px(MARK_WIDTH))
+            .w(px(0.))
             .h(px(MARK_HEIGHT))
             .opacity(0.)
             .into_any_element();
     };
 
-    let at = move |center: f32| padding + center - MARK_WIDTH / 2.;
+    let at = move |span: (f32, f32)| (padding + span.0, span.1);
+    let (left, width) = at(target);
     let mark = div()
         .absolute()
         .bottom(px(2.))
-        .left(px(at(target)))
-        .w(px(MARK_WIDTH))
+        .left(px(left))
+        .w(px(width))
         .h(px(MARK_HEIGHT))
         .rounded(px(2.))
         .bg(colors.text_accent);
     match slide {
-        Some((from, to)) => mark
-            .with_animation(
+        Some((from, to)) => {
+            let (from_left, from_width) = at(from);
+            let (to_left, to_width) = at(to);
+            mark.with_animation(
                 ElementId::Name(format!("{key}-mark-{epoch}").into()),
                 motion::animation(MotionDuration::Slow, MotionEasing::Move),
-                move |mark, delta| mark.left(px(motion::lerp(at(from), at(to), delta))),
+                move |mark, delta| {
+                    mark.left(px(motion::lerp(from_left, to_left, delta)))
+                        .w(px(motion::lerp(from_width, to_width, delta)))
+                },
             )
-            .into_any_element(),
+            .into_any_element()
+        }
         None => mark.into_any_element(),
     }
 }
@@ -356,7 +377,31 @@ impl RenderOnce for Tab {
         if !self.active {
             label = label.group_hover("tab", move |style| style.text_color(hover_label_color));
         }
-        tab = tab.child(label);
+
+        // The active tab's mark fills its label's width on the tab's bottom
+        // edge, painted by the tab itself: a tab is wider than its label (its
+        // padding, its change dot, its close button), and the strip's shared
+        // mark would be hidden behind the tab's own background.
+        let mut label_slot = div()
+            .relative()
+            .flex()
+            .items_center()
+            .h_full()
+            .min_w_0()
+            .child(label);
+        if self.active {
+            label_slot = label_slot.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(2.))
+                    .h(px(MARK_HEIGHT))
+                    .rounded(px(2.))
+                    .bg(colors.text_accent),
+            );
+        }
+        tab = tab.child(label_slot);
 
         if self.unseen {
             tab = tab.child(
@@ -410,12 +455,12 @@ impl RenderOnce for Tab {
     }
 }
 
-/// A horizontal tab bar containing multiple tabs.
+/// A horizontal tab bar containing multiple tabs. Each tab marks itself when
+/// it is the active one, so the bar only arranges them.
 #[derive(IntoElement)]
 pub struct TabBar {
     tabs: SmallVec<[AnyElement; 4]>,
     end_slot: Option<AnyElement>,
-    active: Option<usize>,
 }
 
 impl Default for TabBar {
@@ -429,19 +474,11 @@ impl TabBar {
         Self {
             tabs: SmallVec::new(),
             end_slot: None,
-            active: None,
         }
     }
 
     pub fn tab(mut self, tab: impl IntoElement) -> Self {
         self.tabs.push(tab.into_any_element());
-        self
-    }
-
-    /// Marks which tab is showing, so the bar draws the sliding navigation
-    /// mark under it.
-    pub fn active(mut self, index: usize) -> Self {
-        self.active = Some(index);
         self
     }
 
@@ -461,17 +498,13 @@ impl RenderOnce for TabBar {
             .h(rgitui_theme::rems_from_px(30.))
             .bg(colors.tab_bar_background)
             .border_b_1()
-            .border_color(colors.border_variant)
+            // The bar sits on a near-white surface, where the faint border
+            // the panel strips use would not read as a line.
+            .border_color(colors.border_strong)
             .overflow_x_hidden();
 
         // Scrollable tab area
         let mut tab_area = div().h_flex().h_full().flex_1().min_w_0();
-        if let Some(active) = self.active {
-            tab_area = tab_area
-                .relative()
-                .on_children_prepainted(tab_mark_prepaint("tab-bar", active))
-                .child(tab_mark("tab-bar", active, 0., colors));
-        }
         for tab in self.tabs {
             tab_area = tab_area.child(tab);
         }
@@ -507,23 +540,32 @@ mod tests {
     }
 
     #[test]
-    fn mark_centres_skip_the_mark_and_are_relative_to_the_first_tab() {
+    fn mark_spans_are_the_tab_labels_relative_to_the_first_tab() {
         // The mark is the strip's first child; the tabs follow it.
         let bounds = [
-            strip_bounds(0., MARK_WIDTH),
+            strip_bounds(0., 0.),
             strip_bounds(6., 40.),
             strip_bounds(50., 30.),
         ];
 
-        assert_eq!(mark_centers(&bounds), [20., 59.]);
+        // The padding a tab puts around its label is not part of the line.
+        assert_eq!(mark_spans(&bounds, 8.), [(8., 24.), (52., 14.)]);
     }
 
     #[test]
-    fn an_unmeasured_strip_has_no_centres() {
-        assert_eq!(mark_centers(&[]), Vec::<f32>::new());
+    fn an_unmeasured_strip_has_no_spans() {
+        assert_eq!(mark_spans(&[], 8.), Vec::<(f32, f32)>::new());
         assert_eq!(
-            mark_centers(&[strip_bounds(0., MARK_WIDTH)]),
-            Vec::<f32>::new()
+            mark_spans(&[strip_bounds(0., 0.)], 8.),
+            Vec::<(f32, f32)>::new()
+        );
+    }
+
+    #[test]
+    fn a_label_narrower_than_its_padding_leaves_no_negative_span() {
+        assert_eq!(
+            mark_spans(&[strip_bounds(0., 0.), strip_bounds(6., 10.)], 8.),
+            [(8., 0.)]
         );
     }
 }

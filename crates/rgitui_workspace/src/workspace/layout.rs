@@ -688,7 +688,6 @@ impl Render for Workspace {
                 })),
             );
         }
-        tab_bar = tab_bar.active(self.active_tab);
 
         // Status bar with operation message and state indicators
         let path_to_copy = repo_path_display.clone();
@@ -1404,11 +1403,13 @@ impl Render for Workspace {
                                     .on_children_prepainted(tab_mark_prepaint(
                                         "bottom-panel-tabs",
                                         bottom_tab_index,
+                                        TAB_LABEL_INSET,
                                     ))
                                     .child(tab_mark(
                                         "bottom-panel-tabs",
                                         bottom_tab_index,
                                         6.,
+                                        TAB_LABEL_INSET,
                                         &colors,
                                     ))
                                     .child(
@@ -3265,6 +3266,7 @@ impl Workspace {
                         "right-panel-tabs",
                         active_index,
                         &scroll,
+                        TAB_LABEL_INSET,
                     ))
                     .id("right-tab-strip")
                     .relative()
@@ -3276,7 +3278,13 @@ impl Workspace {
                     .gap(px(2.))
                     .overflow_x_scroll()
                     .track_scroll(&scroll)
-                    .child(tab_mark("right-panel-tabs", active_index, 6., &colors))
+                    .child(tab_mark(
+                        "right-panel-tabs",
+                        active_index,
+                        6.,
+                        TAB_LABEL_INSET,
+                        &colors,
+                    ))
                     .children(tabs.into_iter().map(|(id, label, mode, command)| {
                         panel_tab(id, label.clone(), mode == current, true, &colors)
                             .flex_shrink_0()
@@ -3361,11 +3369,14 @@ impl Workspace {
     }
 }
 
+/// The horizontal padding a panel tab puts around its label, which the strip's
+/// selection mark leaves out so the line spans the text and nothing else.
+const TAB_LABEL_INSET: f32 = 8.;
+
 /// A tab in a panel's header strip: the bottom panel's Diff, History and
 /// Blame, and the right panel's Details, Issues and the rest. The active tab is
-/// underlined in the accent colour, as the repository tabs are; the underline
-/// is always laid out, transparent when inactive, so switching tabs moves
-/// nothing.
+/// underlined in the accent colour by the strip's mark, which spans exactly
+/// this tab's label: the tab's own padding is not part of the line.
 fn panel_tab(
     id: &'static str,
     label: SharedString,
@@ -3380,7 +3391,7 @@ fn panel_tab(
         .relative()
         .h_flex()
         .h_full()
-        .px(px(8.))
+        .px(px(TAB_LABEL_INSET))
         .min_w_0()
         .when(enabled, |el| {
             el.tab_index(0).focus_visible(move |s| s.bg(focus_bg))
