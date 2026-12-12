@@ -5,6 +5,7 @@ mod graph;
 mod heap_size;
 mod progress;
 mod project;
+mod sparse;
 mod types;
 
 pub use glance::*;
