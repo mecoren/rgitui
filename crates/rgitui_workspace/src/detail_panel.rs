@@ -16,9 +16,9 @@ use rgitui_i18n::{key, t, tp};
 use rgitui_settings::SettingsState;
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
 use rgitui_ui::{
-    scrollable, AvatarCache, Button, ButtonSize, ButtonStyle, DiffStat, EmptyState, Icon,
-    IconButton, IconName, IconSize, Label, LabelSize, Scrollbar, TextInput, TextInputEvent,
-    Tooltip,
+    hover_face, scrollable, transparent, AvatarCache, Button, ButtonSize, ButtonStyle, DiffStat,
+    EmptyState, Face, Icon, IconButton, IconName, IconSize, Label, LabelSize, Scrollbar, TextInput,
+    TextInputEvent, Tooltip,
 };
 
 use crate::keymap;
@@ -1796,8 +1796,6 @@ impl Render for DetailPanel {
             .px_1p5()
             .rounded_medium()
             .cursor_pointer()
-            .hover(|s| s.bg(colors.ghost_element_hover))
-            .active(|s| s.bg(colors.ghost_element_active))
             .tooltip(keymap::command_tooltip(
                 t!("detail.copy_sha.tooltip"),
                 CommandId::CopyCommitSha,
@@ -1826,6 +1824,17 @@ impl Render for DetailPanel {
                     Color::Muted
                 }),
             );
+        let sha_button = hover_face(
+            sha_button,
+            ElementId::Name("copy-sha-btn".into()),
+            Face::new(
+                transparent(Some(colors.ghost_element_hover)),
+                colors.ghost_element_hover,
+                colors.ghost_element_active,
+            ),
+            window,
+            cx,
+        );
 
         metadata = metadata.child(
             div()

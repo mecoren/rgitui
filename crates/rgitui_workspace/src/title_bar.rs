@@ -1,13 +1,13 @@
 use gpui::prelude::*;
 use gpui::{
-    div, px, App, ClickEvent, Decorations, FontFallbacks, MouseButton, MouseDownEvent,
+    div, px, App, ClickEvent, Decorations, ElementId, FontFallbacks, MouseButton, MouseDownEvent,
     SharedString, Window, WindowControlArea,
 };
 use rgitui_i18n::t;
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
 use rgitui_ui::{
-    Icon, IconName, IconSize, KeyBinding, Label, LabelSize, Tooltip, WindowControl,
-    WindowControlType,
+    hover_face, transparent, Face, Icon, IconName, IconSize, KeyBinding, Label, LabelSize, Tooltip,
+    WindowControl, WindowControlType,
 };
 
 use crate::keymap;
@@ -242,12 +242,13 @@ impl TitleBar {
         label_text: SharedString,
         on_click: Option<ClickHandler>,
         colors: &rgitui_theme::ThemeColors,
-        cx: &App,
-    ) -> Option<gpui::Stateful<gpui::Div>> {
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<impl IntoElement> {
         let key = keymap::shortcut(command, cx)?;
         let hover_bg = colors.ghost_element_hover;
         let active_bg = colors.ghost_element_active;
-        let mut hint = div()
+        let hint = div()
             .id(id)
             .h_flex()
             .h(rgitui_theme::rems_from_px(22.))
@@ -260,14 +261,23 @@ impl TitleBar {
                     .size(LabelSize::XSmall)
                     .color(Color::Muted),
             );
+        let clickable = on_click.is_some();
+        let mut hint = claim_presses(hint);
         if let Some(handler) = on_click {
-            hint = hint
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(move |s| s.bg(active_bg))
-                .on_click(handler);
+            hint = hint.cursor_pointer().on_click(handler);
         }
-        Some(hint)
+        let face = if clickable {
+            Face::new(transparent(Some(hover_bg)), hover_bg, active_bg)
+        } else {
+            Face::still(transparent(Some(hover_bg)))
+        };
+        Some(hover_face(
+            hint,
+            ElementId::Name(id.into()),
+            face,
+            window,
+            cx,
+        ))
     }
 
     /// The open workspace's name and a chevron: the way to the switcher.
@@ -275,10 +285,12 @@ impl TitleBar {
         name: SharedString,
         on_click: Option<ClickHandler>,
         colors: &rgitui_theme::ThemeColors,
-    ) -> gpui::Stateful<gpui::Div> {
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
         let hover_bg = colors.ghost_element_hover;
         let active_bg = colors.ghost_element_active;
-        let mut button = div()
+        let button = div()
             .id("title-workspace")
             .h_flex()
             .h(rgitui_theme::rems_from_px(22.))
@@ -302,18 +314,29 @@ impl TitleBar {
                     .size(IconSize::XSmall)
                     .color(Color::Muted),
             );
+        let clickable = on_click.is_some();
+        let face = if clickable {
+            Face::new(transparent(Some(hover_bg)), hover_bg, active_bg)
+        } else {
+            Face::still(transparent(Some(hover_bg)))
+        };
+        let mut button = claim_presses(button);
         if let Some(handler) = on_click {
             button = button
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(move |s| s.bg(active_bg))
                 .tooltip(keymap::command_tooltip(
                     t!("title_bar.switch_workspace.tooltip"),
                     CommandId::SwitchWorkspace,
                 ))
                 .on_click(handler);
         }
-        button
+        hover_face(
+            button,
+            ElementId::Name("title-workspace".into()),
+            face,
+            window,
+            cx,
+        )
     }
 
     /// A small icon button in the title bar.
@@ -323,22 +346,31 @@ impl TitleBar {
         tooltip: impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static,
         on_click: ClickHandler,
         colors: &rgitui_theme::ThemeColors,
-    ) -> gpui::Stateful<gpui::Div> {
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
         let hover_bg = colors.ghost_element_hover;
         let active_bg = colors.ghost_element_active;
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(rgitui_theme::rems_from_px(24.))
-            .rounded_medium()
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .active(move |s| s.bg(active_bg))
-            .tooltip(tooltip)
-            .on_click(on_click)
-            .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+        let button = claim_presses(
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(rgitui_theme::rems_from_px(24.))
+                .rounded_medium()
+                .cursor_pointer()
+                .tooltip(tooltip)
+                .on_click(on_click)
+                .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted)),
+        );
+        hover_face(
+            button,
+            ElementId::Name(id.into()),
+            Face::new(transparent(Some(hover_bg)), hover_bg, active_bg),
+            window,
+            cx,
+        )
     }
 
     /// The repository name. Clicking it opens the repository picker, the way
@@ -347,10 +379,12 @@ impl TitleBar {
         name: SharedString,
         on_click: Option<ClickHandler>,
         colors: &rgitui_theme::ThemeColors,
-    ) -> gpui::Stateful<gpui::Div> {
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
         let hover_bg = colors.ghost_element_hover;
         let active_bg = colors.ghost_element_active;
-        let mut button = div()
+        let button = div()
             .id("title-repo")
             .h_flex()
             .h(rgitui_theme::rems_from_px(22.))
@@ -364,18 +398,29 @@ impl TitleBar {
                     .color(Color::Muted),
             )
             .child(Label::new(name).size(LabelSize::Default).truncate());
+        let clickable = on_click.is_some();
+        let face = if clickable {
+            Face::new(transparent(Some(hover_bg)), hover_bg, active_bg)
+        } else {
+            Face::still(transparent(Some(hover_bg)))
+        };
+        let mut button = claim_presses(button);
         if let Some(handler) = on_click {
             button = button
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(move |s| s.bg(active_bg))
                 .tooltip(keymap::command_tooltip(
                     t!("title_bar.switch_repo.tooltip"),
                     CommandId::OpenRepo,
                 ))
                 .on_click(handler);
         }
-        button
+        hover_face(
+            button,
+            ElementId::Name("title-repo".into()),
+            face,
+            window,
+            cx,
+        )
     }
 
     fn render_branch_pill(
@@ -384,7 +429,9 @@ impl TitleBar {
         has_changes: bool,
         on_click: Option<ClickHandler>,
         colors: &rgitui_theme::ThemeColors,
-    ) -> gpui::Stateful<gpui::Div> {
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
         let branch_color = if head_detached {
             Color::Warning
         } else {
@@ -398,7 +445,7 @@ impl TitleBar {
             t!("title_bar.branch.tooltip", branch = branch_name)
         };
 
-        let mut pill = div()
+        let pill = div()
             .id("title-branch-pill")
             .h_flex()
             .h(rgitui_theme::rems_from_px(22.))
@@ -406,10 +453,7 @@ impl TitleBar {
             .gap(px(4.))
             .min_w_0()
             .rounded_medium()
-            .bg(colors.ghost_element_hover)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .active(move |s| s.bg(pressed_bg))
             .tooltip(Tooltip::text(tooltip))
             .child(
                 Icon::new(IconName::GitBranch)
@@ -439,10 +483,24 @@ impl TitleBar {
                         .bg(colors.vc_modified),
                 )
             });
+        let clickable = on_click.is_some();
+        let mut pill = claim_presses(pill);
         if let Some(handler) = on_click {
             pill = pill.on_click(handler);
         }
-        pill
+        let rest = colors.ghost_element_hover;
+        let face = if clickable {
+            Face::new(rest, hover_bg, pressed_bg)
+        } else {
+            Face::still(rest)
+        };
+        hover_face(
+            pill,
+            ElementId::Name("title-branch-pill".into()),
+            face,
+            window,
+            cx,
+        )
     }
 
     /// The git identity commits are authored as, on the right of the title
@@ -452,7 +510,9 @@ impl TitleBar {
         email: Option<SharedString>,
         on_click: Option<ClickHandler>,
         colors: &rgitui_theme::ThemeColors,
-    ) -> gpui::Stateful<gpui::Div> {
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
         let hover_bg = colors.ghost_element_hover;
         let active_bg = colors.ghost_element_active;
         let (text, tooltip): (SharedString, SharedString) =
@@ -467,7 +527,7 @@ impl TitleBar {
                 ),
             };
 
-        let mut button = div()
+        let button = div()
             .id("title-identity")
             .h_flex()
             .h(rgitui_theme::rems_from_px(22.))
@@ -488,14 +548,23 @@ impl TitleBar {
                     .color(Color::Muted)
                     .truncate(),
             );
+        let clickable = on_click.is_some();
+        let mut button = claim_presses(button);
         if let Some(handler) = on_click {
-            button = button
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(move |s| s.bg(active_bg))
-                .on_click(handler);
+            button = button.cursor_pointer().on_click(handler);
         }
-        button
+        let face = if clickable {
+            Face::new(transparent(Some(hover_bg)), hover_bg, active_bg)
+        } else {
+            Face::still(transparent(Some(hover_bg)))
+        };
+        hover_face(
+            button,
+            ElementId::Name("title-identity".into()),
+            face,
+            window,
+            cx,
+        )
     }
 
     /// The minimise, maximise and close buttons of a Windows caption.
@@ -504,7 +573,7 @@ impl TitleBar {
     /// area, so the system answers the click — and shows the snap layouts
     /// flyout over the maximise button — exactly as it does for its own
     /// caption. `occlude` keeps the title bar's drag area from claiming them.
-    fn render_caption_buttons(window: &Window, cx: &App) -> gpui::Div {
+    fn render_caption_buttons(window: &mut Window, cx: &mut App) -> gpui::Div {
         // Segoe Fluent Icons ships with Windows 11; Windows 10 has the same
         // glyphs at the same code points in Segoe MDL2 Assets.
         let mut glyph_font = gpui::font("Segoe Fluent Icons");
@@ -512,15 +581,20 @@ impl TitleBar {
             "Segoe MDL2 Assets".to_string()
         ]));
 
-        let colors = cx.colors();
-        let hover_bg = colors.ghost_element_hover;
-        let active_bg = colors.ghost_element_active;
-        let text = colors.text;
-        let close_bg = cx.status().error;
+        let colors = cx.colors().clone();
+        let maximized = window.is_maximized();
 
-        let button = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
+        let button = |id: &'static str,
+                      glyph: &'static str,
+                      area: WindowControlArea,
+                      window: &mut Window,
+                      cx: &mut App| {
             let is_close = area == WindowControlArea::Close;
-            div()
+            let hover_bg = colors.ghost_element_hover;
+            let active_bg = colors.ghost_element_active;
+            let text = colors.text;
+            let close_bg = cx.status().error;
+            let el = div()
                 .id(id)
                 .flex()
                 .items_center()
@@ -534,18 +608,23 @@ impl TitleBar {
                     if is_close {
                         // The platform convention: a red close button with a
                         // white glyph, whatever the theme.
-                        el.hover(move |s| s.bg(close_bg).text_color(gpui::white()))
-                            .active(move |s| {
-                                s.bg(close_bg.opacity(0.8))
-                                    .text_color(gpui::white().opacity(0.8))
-                            })
+                        el.hover(move |s| s.text_color(gpui::white()))
+                            .active(move |s| s.text_color(gpui::white().opacity(0.8)))
                     } else {
-                        el.hover(move |s| s.bg(hover_bg).text_color(text))
-                            .active(move |s| s.bg(active_bg).text_color(text))
+                        el.hover(move |s| s.text_color(text))
+                            .active(move |s| s.text_color(text))
                     }
                 })
                 .window_control_area(area)
-                .child(glyph)
+                .child(glyph);
+            // Flush with the window edge, so these fade in place rather than
+            // rising out of the title bar.
+            let face = if is_close {
+                Face::new(close_bg.opacity(0.0), close_bg, close_bg.opacity(0.8))
+            } else {
+                Face::new(transparent(Some(hover_bg)), hover_bg, active_bg)
+            };
+            hover_face(el, ElementId::Name(id.into()), face.anchored(), window, cx)
         };
 
         div()
@@ -558,16 +637,32 @@ impl TitleBar {
                 "caption-minimize",
                 "\u{e921}",
                 WindowControlArea::Min,
+                window,
+                cx,
             ))
-            .child(if window.is_maximized() {
-                button("caption-restore", "\u{e923}", WindowControlArea::Max)
+            .child(if maximized {
+                button(
+                    "caption-restore",
+                    "\u{e923}",
+                    WindowControlArea::Max,
+                    window,
+                    cx,
+                )
             } else {
-                button("caption-maximize", "\u{e922}", WindowControlArea::Max)
+                button(
+                    "caption-maximize",
+                    "\u{e922}",
+                    WindowControlArea::Max,
+                    window,
+                    cx,
+                )
             })
             .child(button(
                 "caption-close",
                 "\u{e8bb}",
                 WindowControlArea::Close,
+                window,
+                cx,
             ))
     }
 }
@@ -638,11 +733,13 @@ impl RenderOnce for TitleBar {
 
         let has_workspace = self.workspace_name.is_some();
         if let Some(workspace_name) = self.workspace_name {
-            identity = identity.child(claim_presses(Self::render_workspace_button(
+            identity = identity.child(Self::render_workspace_button(
                 workspace_name,
                 self.on_workspace_click,
                 &colors,
-            )));
+                window,
+                cx,
+            ));
         }
 
         if let Some(repo_name) = self.repo_name {
@@ -653,11 +750,13 @@ impl RenderOnce for TitleBar {
                         .color(Color::Placeholder),
                 );
             }
-            identity = identity.child(claim_presses(Self::render_repo_button(
+            identity = identity.child(Self::render_repo_button(
                 repo_name,
                 self.on_repo_click,
                 &colors,
-            )));
+                window,
+                cx,
+            ));
         } else if !has_workspace {
             let title = self
                 .window_title
@@ -671,15 +770,18 @@ impl RenderOnce for TitleBar {
         }
 
         if let Some(branch_name) = self.branch_name {
-            identity = identity
-                .child(Self::render_separator(&colors))
-                .child(claim_presses(Self::render_branch_pill(
-                    branch_name,
-                    self.head_detached,
-                    self.has_changes,
-                    self.on_branch_click,
-                    &colors,
-                )));
+            identity =
+                identity
+                    .child(Self::render_separator(&colors))
+                    .child(Self::render_branch_pill(
+                        branch_name,
+                        self.head_detached,
+                        self.has_changes,
+                        self.on_branch_click,
+                        &colors,
+                        window,
+                        cx,
+                    ));
             // The checked-out branch's commit count, outside the pill: a fact
             // about the branch rather than part of the control that switches
             // it.
@@ -728,37 +830,43 @@ impl RenderOnce for TitleBar {
         bar = bar.child(identity).child(div().flex_1().min_w(px(16.)));
 
         if let Some((name, email)) = self.identity {
-            bar = bar.child(claim_presses(Self::render_identity_button(
+            bar = bar.child(Self::render_identity_button(
                 name,
                 email,
                 self.on_identity_click,
                 &colors,
-            )));
+                window,
+                cx,
+            ));
         }
 
         let mut controls = div().h_flex().flex_shrink_0().gap(px(2.)).pr(px(8.));
         if let Some(on_home) = self.on_home_click {
-            controls = controls.child(claim_presses(Self::render_icon_button(
+            controls = controls.child(Self::render_icon_button(
                 "title-home",
                 IconName::Home,
                 keymap::command_tooltip(t!("title_bar.home.tooltip"), CommandId::WorkspaceHome),
                 on_home,
                 &colors,
-            )));
+                window,
+                cx,
+            ));
         }
         if let Some(on_open) = self.on_open_repo_click {
-            controls = controls.child(claim_presses(Self::render_icon_button(
+            controls = controls.child(Self::render_icon_button(
                 "title-open-repo",
                 IconName::Plus,
                 keymap::command_tooltip(t!("title_bar.open_repo.tooltip"), CommandId::OpenRepo),
                 on_open,
                 &colors,
-            )));
+                window,
+                cx,
+            ));
         }
         if let Some((state, on_sidebar, on_right)) = self.panel_toggles {
             controls = controls
                 .child(div().w(px(6.)))
-                .child(claim_presses(Self::render_icon_button(
+                .child(Self::render_icon_button(
                     "title-toggle-sidebar",
                     IconName::PanelLeft,
                     keymap::command_tooltip(
@@ -771,8 +879,10 @@ impl RenderOnce for TitleBar {
                     ),
                     on_sidebar,
                     &colors,
-                )))
-                .child(claim_presses(Self::render_icon_button(
+                    window,
+                    cx,
+                ))
+                .child(Self::render_icon_button(
                     "title-toggle-right-panel",
                     IconName::PanelRight,
                     keymap::command_tooltip(
@@ -785,7 +895,9 @@ impl RenderOnce for TitleBar {
                     ),
                     on_right,
                     &colors,
-                )));
+                    window,
+                    cx,
+                ));
         }
         bar = bar.child(controls);
 
@@ -796,28 +908,24 @@ impl RenderOnce for TitleBar {
                     .flex_shrink_0()
                     .gap(px(6.))
                     .pr(px(10.))
-                    .children(
-                        Self::render_keyboard_hint(
-                            "title-commands",
-                            CommandId::CommandPalette,
-                            t!("title_bar.commands"),
-                            self.on_commands_click,
-                            &colors,
-                            cx,
-                        )
-                        .map(claim_presses),
-                    )
-                    .children(
-                        Self::render_keyboard_hint(
-                            "title-help",
-                            CommandId::Shortcuts,
-                            t!("title_bar.help"),
-                            self.on_help_click,
-                            &colors,
-                            cx,
-                        )
-                        .map(claim_presses),
-                    ),
+                    .children(Self::render_keyboard_hint(
+                        "title-commands",
+                        CommandId::CommandPalette,
+                        t!("title_bar.commands"),
+                        self.on_commands_click,
+                        &colors,
+                        window,
+                        cx,
+                    ))
+                    .children(Self::render_keyboard_hint(
+                        "title-help",
+                        CommandId::Shortcuts,
+                        t!("title_bar.help"),
+                        self.on_help_click,
+                        &colors,
+                        window,
+                        cx,
+                    )),
             );
         }
 

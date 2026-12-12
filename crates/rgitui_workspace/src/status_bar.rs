@@ -1,12 +1,12 @@
 use std::path::{Path, MAIN_SEPARATOR};
 
 use gpui::prelude::*;
-use gpui::{div, px, App, ClickEvent, SharedString, Window};
+use gpui::{div, px, App, ClickEvent, ElementId, SharedString, Window};
 use rgitui_i18n::{t, tp};
 use rgitui_theme::{rems_from_px, ActiveTheme, Color, StyledExt};
 use rgitui_ui::{
-    ButtonSize, Icon, IconButton, IconName, IconSize, Label, LabelSize, Spinner, SpinnerSize,
-    Tooltip,
+    hover_face, transparent, ButtonSize, Face, Icon, IconButton, IconName, IconSize, Label,
+    LabelSize, Spinner, SpinnerSize, Tooltip,
 };
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -174,7 +174,12 @@ impl StatusBar {
             .child(Label::new(text).size(LabelSize::Small).color(color))
     }
 
-    fn render_left_section(&mut self, colors: &rgitui_theme::ThemeColors) -> gpui::Div {
+    fn render_left_section(
+        &mut self,
+        colors: &rgitui_theme::ThemeColors,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Div {
         let mut left = div().h_flex().flex_1().min_w_0().gap(px(10.));
 
         // The branch is in the title bar; its distance from upstream is
@@ -279,7 +284,7 @@ impl StatusBar {
                         .tooltip(t!("status_bar.cancel.tooltip"))
                         .on_click(handler)
                 });
-            let mut message = div()
+            let message = div()
                 .id("status-operation-progress")
                 .h_flex()
                 .min_w_0()
@@ -291,18 +296,27 @@ impl StatusBar {
                         .color(msg_color)
                         .truncate(),
                 );
-            if let Some(handler) = self.on_operation_click.take().filter(|_| self.is_loading) {
-                let hover_bg = colors.ghost_element_hover;
-                let active_bg = colors.ghost_element_active;
-                message = message
-                    .px(px(4.))
-                    .rounded_medium()
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover_bg))
-                    .active(move |style| style.bg(active_bg))
-                    .tooltip(Tooltip::text(t!("status_bar.operation.tooltip")))
-                    .on_click(handler);
-            }
+            let message = match self.on_operation_click.take().filter(|_| self.is_loading) {
+                Some(handler) => {
+                    let hover_bg = colors.ghost_element_hover;
+                    let active_bg = colors.ghost_element_active;
+                    let message = message
+                        .px(px(4.))
+                        .rounded_medium()
+                        .cursor_pointer()
+                        .tooltip(Tooltip::text(t!("status_bar.operation.tooltip")))
+                        .on_click(handler);
+                    hover_face(
+                        message,
+                        ElementId::Name("status-operation-progress".into()),
+                        Face::new(transparent(Some(hover_bg)), hover_bg, active_bg),
+                        window,
+                        cx,
+                    )
+                    .into_any_element()
+                }
+                None => message.into_any_element(),
+            };
             left = left.child(Self::separator(colors)).child(
                 div()
                     .h_flex()
@@ -319,6 +333,8 @@ impl StatusBar {
     fn render_right_section(
         &mut self,
         colors: &rgitui_theme::ThemeColors,
+        window: &mut Window,
+        cx: &mut App,
     ) -> gpui::Stateful<gpui::Div> {
         let mut right = div().id("status-right").h_flex().min_w_0().gap(px(10.));
 
@@ -367,13 +383,17 @@ impl StatusBar {
                     ),
                 );
             if let Some(handler) = self.on_path_click.take() {
-                path_item = path_item
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .active(move |s| s.bg(active_bg))
-                    .on_click(handler);
+                path_item = path_item.cursor_pointer().on_click(handler);
+                right = right.child(Self::separator(colors)).child(hover_face(
+                    path_item,
+                    ElementId::Name("status-path".into()),
+                    Face::new(transparent(Some(hover_bg)), hover_bg, active_bg),
+                    window,
+                    cx,
+                ));
+            } else {
+                right = right.child(Self::separator(colors)).child(path_item);
             }
-            right = right.child(Self::separator(colors)).child(path_item);
         }
 
         right
@@ -381,11 +401,11 @@ impl StatusBar {
 }
 
 impl RenderOnce for StatusBar {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colors = cx.colors();
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = cx.colors().clone();
 
-        let left = self.render_left_section(colors);
-        let right = self.render_right_section(colors);
+        let left = self.render_left_section(&colors, window, cx);
+        let right = self.render_right_section(&colors, window, cx);
 
         div()
             .h_flex()

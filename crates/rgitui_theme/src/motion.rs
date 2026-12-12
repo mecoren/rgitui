@@ -4,9 +4,9 @@
 //! The values follow Zed (`crates/ui/src/styles/animation.rs`): short, eased
 //! out, no bounce, and no exit animations that would keep a dismissed surface
 //! over the content the user is reaching for. Motion is only for showing where
-//! something came from or that a state changed; hover and press feedback is
-//! instant (a style change in the same frame), and nothing animates on every
-//! keypress or scroll.
+//! something came from or that a state changed. A control that follows the
+//! pointer (a button's face under hover and press) eases with [`spring`], so
+//! it can turn back mid-flight; nothing animates on every keypress or scroll.
 //!
 //! Every helper builds a [`gpui::Animation`], and gpui's `AnimationExt`
 //! renders the end state without scheduling frames while
@@ -15,7 +15,7 @@
 
 use std::time::Duration;
 
-use gpui::Animation;
+use gpui::{Animation, SpringConfig};
 
 /// How long a transition runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,6 +107,20 @@ pub fn animation(duration: MotionDuration, easing: MotionEasing) -> Animation {
     Animation::new(duration.duration()).with_easing(move |t| easing.apply(t))
 }
 
+/// A critically damped spring that comes to rest in about `duration`.
+///
+/// For state that can change while it is still moving: a pointer entering a
+/// button and leaving again before its face has faded in. Retargeting a
+/// spring keeps its position and velocity, so the face turns back from
+/// wherever it is drawn instead of restarting, and critical damping means it
+/// never overshoots the colour it is heading for.
+pub fn spring(duration: MotionDuration) -> SpringConfig {
+    // A critically damped spring is within 1% of its target after about
+    // 6.6 / ω0 seconds; 8 / ω0 leaves room for gpui's own settling tolerance.
+    let omega = 8.0 / duration.duration().as_secs_f32();
+    SpringConfig::new(omega * omega, 2.0 * omega, 1.0)
+}
+
 /// Linear interpolation between `from` and `to` at eased progress `delta`.
 pub fn lerp(from: f32, to: f32, delta: f32) -> f32 {
     from + (to - from) * delta
@@ -163,6 +177,28 @@ mod tests {
     fn enter_front_loads_and_exit_back_loads() {
         assert!(MotionEasing::Enter.apply(0.5) > 0.5);
         assert!(MotionEasing::Exit.apply(0.5) < 0.5);
+    }
+
+    #[test]
+    fn the_spring_never_overshoots_and_settles_within_its_token() {
+        for duration in [
+            MotionDuration::Hover,
+            MotionDuration::Fast,
+            MotionDuration::Standard,
+            MotionDuration::Slow,
+        ] {
+            let (omega, ratio) = spring(duration).canonical();
+            assert!(
+                (ratio - 1.0).abs() < 1e-6,
+                "critically damped: {duration:?}"
+            );
+            assert!(omega > 0.0, "{duration:?}");
+        }
+
+        // A longer token settles more slowly than a shorter one.
+        let (slow, _) = spring(MotionDuration::Slow).canonical();
+        let (fast, _) = spring(MotionDuration::Fast).canonical();
+        assert!(fast > slow);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::SharedString;
-use gpui::{div, px, ClickEvent, Context, EventEmitter, Render, Window};
+use gpui::{div, px, ClickEvent, Context, ElementId, EventEmitter, Render, Window};
 use rgitui_i18n::{key, t};
 use rgitui_settings::SettingsState;
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
@@ -177,13 +177,17 @@ impl Toolbar {
         count: Option<usize>,
         state: ToolbarButtonState,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> impl IntoElement {
         let disabled = state.disabled;
         let loading = state.loading;
         let colors = cx.colors();
         let hover_bg = colors.ghost_element_hover;
         let active_bg = colors.ghost_element_active;
+        // Transparent at rest, so the face fades in under the pointer instead
+        // of appearing at once.
+        let rest_bg = rgitui_ui::transparent(Some(hover_bg));
         let focus_color = colors.border_focused;
 
         let text_color = if disabled && !loading {
@@ -195,7 +199,7 @@ impl Toolbar {
         let tooltip_fn =
             Self::build_tooltip(rgitui_i18n::translate(state.tooltip_text), state.command);
 
-        div()
+        let el = div()
             .id(id)
             .h_flex()
             .h(ButtonSize::Default.height())
@@ -240,15 +244,22 @@ impl Toolbar {
                     el.cursor_pointer()
                         .tab_index(0)
                         .focus_visible(move |s| s.border_color(focus_color))
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
                         .on_click(on_click)
                 }
             })
-            .tooltip(move |window, cx| tooltip_fn(window, cx))
+            .tooltip(move |window, cx| tooltip_fn(window, cx));
+
+        // A button that is disabled or already running answers nothing, so
+        // its face stays at rest.
+        let face = if disabled || loading {
+            rgitui_ui::Face::still(rest_bg)
+        } else {
+            rgitui_ui::Face::new(rest_bg, hover_bg, active_bg)
+        };
+        rgitui_ui::hover_face(el, ElementId::Name(id.into()), face, window, cx)
     }
 
-    fn render_left_group(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_left_group(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         // The labels stay put while an operation runs, so nothing to their
         // right shifts; the spinner and the tooltip say it is running.
         let in_progress = |running: bool, idle: &'static str, busy: &'static str| {
@@ -275,6 +286,7 @@ impl Toolbar {
                 command: Some(CommandId::Fetch),
             },
             cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ToolbarEvent::Fetch)),
+            window,
             cx,
         );
         let pull = Self::network_button(
@@ -293,6 +305,7 @@ impl Toolbar {
                 command: Some(CommandId::Pull),
             },
             cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ToolbarEvent::Pull)),
+            window,
             cx,
         );
         let push = Self::network_button(
@@ -311,6 +324,7 @@ impl Toolbar {
                 command: Some(CommandId::Push),
             },
             cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ToolbarEvent::Push)),
+            window,
             cx,
         );
 
@@ -482,13 +496,13 @@ impl Toolbar {
 }
 
 impl Render for Toolbar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compactness = cx.global::<SettingsState>().settings().compactness;
         let toolbar_h = compactness.spacing(36.0);
         let toolbar_bg = cx.colors().toolbar_background;
         let border_color = cx.colors().border_variant;
 
-        let left = self.render_left_group(cx);
+        let left = self.render_left_group(window, cx);
         let right = self.render_right_group(cx);
 
         div()
