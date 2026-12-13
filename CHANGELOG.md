@@ -1,5 +1,46 @@
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-13
+
+A find and file-management release. The diff can be searched in place,
+working-tree files can be renamed or deleted to the recycle bin with undo,
+remote and remote-branch rows answer a right-click, and a deleted remote
+branch can be published back from its result card.
+
+### Added
+
+- **Find inside the diff.** `Ctrl/Cmd+F` opens a find bar over the diff. It
+  searches the text the current presentation draws, highlights every match
+  with the current one brighter, and `Enter` / `Shift+Enter` step through
+  them, wrapping at the ends. *Match case* narrows the search, the bar counts
+  the matches as you type, and `Escape` closes it without touching the line
+  selection underneath.
+- **Rename and delete working-tree files.** Press `F2` on a file, or use its
+  new context menu, to rename it in place; names that are empty, contain a
+  path, hit a reserved name or collide with an existing file are refused
+  before anything is written. `Shift+Delete` deletes a file to the recycle
+  bin. Both actions can be undone from their toast while the undo window
+  lasts: a delete waits in an internal rollback area for that window and is
+  sent to the system recycle bin afterwards, and one left behind by a crash
+  is finished at the next start.
+- **Act on remotes and remote branches from a context menu.** A remote branch
+  offers checkout, a new branch from it, review, merge, pull, update, copy
+  name, rename and delete; a remote offers fetch, pull, push, copy URL, edit
+  URL and remove.
+- **Undo a remote branch delete.** The finished operation's card carries an
+  *Undo* button that publishes the deleted branch's tip back to the remote.
+
+### Changed
+
+- **Controls answer the pointer at once.** A control's face switches on
+  hover and press instead of easing in, a pressed plain button dims its
+  label, icons make a short move when the pointer arrives, the refresh icon
+  turns while a refresh or a GitHub list load runs, and tooltips slide in
+  with a 1 px stroke instead of a shadow.
+- **Operation result cards name their repository.** A finished pull or push
+  report starts with the repository it ran in, which matters when several
+  repositories are open.
+
 ### Fixed
 
 - **Worktrees on old commits no longer look broken in the graph.** A
