@@ -42,6 +42,7 @@ memory/
 
 # Local agent state and session ledgers
 .zcode/
+.trae/
 .goal-loop-ledger.md
 
 # Python bytecode
