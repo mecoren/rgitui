@@ -1,10 +1,11 @@
 use gpui::prelude::*;
 use gpui::{
-    div, px, relative, rems, AnyView, App, Context, Font, Pixels, SharedString, TextRun, Window,
+    div, px, relative, rems, AnimationExt, AnyView, App, Context, Font, Pixels, SharedString,
+    TextRun, Window,
 };
-use rgitui_theme::{ActiveTheme, Color, MotionDuration, StyledExt, UiFont};
+use rgitui_theme::{motion, ActiveTheme, Color, MotionDuration, MotionEasing, StyledExt, UiFont};
 
-use crate::{KeyBinding, Label, LabelSize, MotionExt};
+use crate::{KeyBinding, Label, LabelSize};
 
 const TOOLTIP_FONT_FAMILY: &str = "Segoe UI";
 
@@ -154,8 +155,8 @@ impl Render for TooltipView {
 
         // gpui places a tooltip one pixel from the pointer, so the card would
         // sit under the cursor graphic; the transparent padding moves it clear.
-        // It fades in rather than popping: after the hover delay the eye is
-        // on the control, and a short fade says the card belongs to it.
+        // It enters as Argus's tooltip does: sliding up 4px while it fades in,
+        // over 150ms on an ease-out cubic.
         div()
             .when_some(cx.try_global::<UiFont>(), |root, font| {
                 root.font(tooltip_font(font.0.clone()))
@@ -174,14 +175,21 @@ impl Render for TooltipView {
                     .gap_0p5()
                     // Argus sets the system tooltip line height to 4/3.
                     .line_height(relative(4.0 / 3.0))
-                    .elevation_2(cx)
+                    // Argus's tooltip has a stroke and no shadow.
+                    .bg(colors.elevated_surface_background)
+                    .border_1()
                     .border_color(colors.border)
                     .rounded_medium()
                     .child(title)
                     .when_some(self.meta.clone(), |card, meta| {
                         card.child(Label::new(meta).size(LabelSize::Small).color(Color::Muted))
                     })
-                    .fade_in("tooltip-entrance", MotionDuration::Fast),
+                    .relative()
+                    .with_animation(
+                        "tooltip-entrance",
+                        motion::animation(MotionDuration::Tooltip, MotionEasing::OutCubic),
+                        |card, delta| card.opacity(delta).top(px(4.0 * (1.0 - delta))),
+                    ),
             )
     }
 }

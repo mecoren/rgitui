@@ -53,6 +53,9 @@ pub struct Toolbar {
     is_fetching: bool,
     is_pulling: bool,
     is_pushing: bool,
+    /// A refresh the Refresh button started is still running (or its icon is
+    /// still finishing its first turn).
+    is_refreshing: bool,
     has_github_token: bool,
     ahead: usize,
     behind: usize,
@@ -79,6 +82,7 @@ impl Toolbar {
             is_fetching: false,
             is_pulling: false,
             is_pushing: false,
+            is_refreshing: false,
             has_github_token: false,
             ahead: 0,
             behind: 0,
@@ -153,6 +157,14 @@ impl Toolbar {
         cx.notify();
     }
 
+    pub fn set_refreshing(&mut self, refreshing: bool, cx: &mut Context<Self>) {
+        if self.is_refreshing == refreshing {
+            return;
+        }
+        self.is_refreshing = refreshing;
+        cx.notify();
+    }
+
     fn build_tooltip(tooltip_text: SharedString, command: Option<CommandId>) -> TooltipFactory {
         match command {
             Some(command) => Box::new(keymap::command_tooltip(tooltip_text, command)),
@@ -201,6 +213,7 @@ impl Toolbar {
 
         let el = div()
             .id(id)
+            .relative()
             .h_flex()
             .h(ButtonSize::Default.height())
             .px(px(8.))
@@ -210,6 +223,13 @@ impl Toolbar {
             // so the ring costs no layout.
             .border_1()
             .border_color(gpui::transparent_black())
+            // The resting text colour, so the pressed face's dimmed label
+            // turns back to it and nothing around the button leaks in.
+            .text_color(if disabled && !loading {
+                colors.text_disabled
+            } else {
+                colors.text
+            })
             .map(|el| {
                 if loading {
                     // The button's own icon stays for the first moments, so
@@ -220,10 +240,24 @@ impl Toolbar {
                             .delayed_from(icon, text_color),
                     )
                 } else {
-                    el.child(Icon::new(icon).size(IconSize::Small).color(text_color))
+                    el.child(
+                        Icon::new(icon)
+                            .size(IconSize::Small)
+                            .color(text_color)
+                            .animated(ElementId::Name(id.into())),
+                    )
                 }
             })
-            .child(Label::new(label).size(LabelSize::Default).color(text_color))
+            .child(
+                Label::new(label)
+                    .size(LabelSize::Default)
+                    .color(text_color)
+                    // An enabled label takes the button's own colour, so the
+                    // face can dim it while the button is held, as in Argus.
+                    .when(matches!(text_color, Color::Default), |label| {
+                        label.inherit_text_color()
+                    }),
+            )
             // The count stays while the operation runs: taking it away would
             // shift every button to its right.
             .when_some(count, |el, count| {
@@ -247,14 +281,18 @@ impl Toolbar {
                         .on_click(on_click)
                 }
             })
-            .tooltip(move |window, cx| tooltip_fn(window, cx));
+            .tooltip(move |window, cx| tooltip_fn(window, cx))
+            // The pointer coming onto the button moves its icon, as in Argus.
+            .when(!disabled && !loading, |el| {
+                el.child(rgitui_ui::icon_probe(ElementId::Name(id.into())))
+            });
 
         // A button that is disabled or already running answers nothing, so
         // its face stays at rest.
         let face = if disabled || loading {
             rgitui_ui::Face::still(rest_bg)
         } else {
-            rgitui_ui::Face::new(rest_bg, hover_bg, active_bg)
+            rgitui_ui::Face::new(rest_bg, hover_bg, active_bg).pressed_text(colors.text_muted)
         };
         rgitui_ui::hover_face(el, ElementId::Name(id.into()), face, window, cx)
     }
@@ -472,6 +510,9 @@ impl Toolbar {
                     .child(
                         IconButton::new("tb-refresh", IconName::Refresh)
                             .color(Color::Muted)
+                            // The icon turns while the refresh it started
+                            // runs, as a loading indicator.
+                            .loading(self.is_refreshing)
                             .tooltip_fn(keymap::command_tooltip(
                                 t!("toolbar.refresh.tooltip"),
                                 CommandId::Refresh,

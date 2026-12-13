@@ -1,5 +1,7 @@
 use gpui::prelude::*;
-use gpui::{rems, svg, App, Rems, Window};
+use gpui::{
+    percentage, rems, svg, Animation, AnimationExt, App, ElementId, Rems, Transformation, Window,
+};
 use rgitui_theme::Color;
 
 /// Icon names mapping to SVG assets loaded by path from the `assets/icons/` directory.
@@ -185,6 +187,12 @@ pub struct Icon {
     name: IconName,
     color: Color,
     size: IconSize,
+    /// The control the icon belongs to: pointing at it (through
+    /// [`crate::icon_probe`]) plays the icon's motion.
+    motion: Option<ElementId>,
+    /// Turning a full circle each second, while the work its control started
+    /// runs.
+    spinning: bool,
 }
 
 impl Icon {
@@ -193,6 +201,8 @@ impl Icon {
             name,
             color: Color::Default,
             size: IconSize::Medium,
+            motion: None,
+            spinning: false,
         }
     }
 
@@ -205,6 +215,21 @@ impl Icon {
         self.size = size;
         self
     }
+
+    /// Have the icon move when the pointer comes onto `control`, as Argus's
+    /// icons do. The control needs a [`crate::icon_probe`] under the same id.
+    pub fn animated(mut self, control: ElementId) -> Self {
+        self.motion = Some(control);
+        self
+    }
+
+    /// Turn a full circle each second while `spinning`, as the spinner does:
+    /// for a button whose click starts work that takes a while. Takes the
+    /// place of the pointer motion while it turns.
+    pub fn spinning(mut self, spinning: bool) -> Self {
+        self.spinning = spinning;
+        self
+    }
 }
 
 impl RenderOnce for Icon {
@@ -212,12 +237,28 @@ impl RenderOnce for Icon {
         let icon_color = self.color.icon_color(cx);
         let size = self.size.rems();
 
-        svg()
+        let glyph = svg()
             .path(self.name.path())
             .text_color(icon_color)
             .size(size)
             .flex_shrink_0()
             .min_w(size)
-            .min_h(size)
+            .min_h(size);
+        if self.spinning {
+            // A full turn each second, over and over, until the work is over.
+            return glyph
+                .with_animation(
+                    "icon-spin",
+                    Animation::new(crate::SPIN_ROTATION).repeat(),
+                    |glyph, delta| {
+                        glyph.with_transformation(Transformation::rotate(percentage(delta)))
+                    },
+                )
+                .into_any_element();
+        }
+        match self.motion {
+            Some(control) => crate::icon_motion::moving_icon(control, self.name, glyph, cx),
+            None => glyph.into_any_element(),
+        }
     }
 }

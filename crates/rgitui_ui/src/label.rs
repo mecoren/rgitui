@@ -67,6 +67,9 @@ pub struct Label {
     truncate: bool,
     truncate_start: bool,
     single_line: bool,
+    /// Take the text colour from the element around the label instead of the
+    /// theme. A control's face sets it while the control is held down.
+    inherit_color: bool,
 }
 
 impl Label {
@@ -82,11 +85,19 @@ impl Label {
             truncate: false,
             truncate_start: false,
             single_line: false,
+            inherit_color: false,
         }
     }
 
     pub fn color(mut self, color: Color) -> Self {
         self.color = color;
+        self
+    }
+
+    /// Draw the text in the colour of the element around it, so a pressed
+    /// control's face can dim it without rebuilding the label.
+    pub fn inherit_text_color(mut self) -> Self {
+        self.inherit_color = true;
         self
     }
 
@@ -167,9 +178,10 @@ impl Label {
 
 impl RenderOnce for Label {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let text_color = self.color.color(cx);
-
-        let mut el = div().text_color(text_color);
+        let mut el = div();
+        if !self.inherit_color {
+            el = el.text_color(self.color.color(cx));
+        }
 
         el = match (self.role, self.size) {
             (Some(role), _) => el.text_size(role.size()),

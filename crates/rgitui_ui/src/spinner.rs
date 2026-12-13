@@ -74,8 +74,9 @@ impl Spinner {
     }
 }
 
-/// One turn of the spinner.
-const ROTATION: Duration = Duration::from_millis(1000);
+/// One turn of the spinner: a full circle each second. Also how fast a
+/// loading icon turns while its work runs.
+pub const SPIN_ROTATION: Duration = Duration::from_millis(1000);
 
 /// How often the hidden icon re-checks whether its delay is over. Far below
 /// the display rate, so a delayed spinner does not redraw the window every
@@ -114,7 +115,7 @@ impl RenderOnce for Spinner {
                     "spinner-rotate-delayed",
                     vec![
                         Animation::new(LOADING_DELAY).with_max_fps(DELAY_CHECKS_PER_SECOND),
-                        Animation::new(ROTATION).repeat(),
+                        Animation::new(SPIN_ROTATION).repeat(),
                     ],
                     move |icon, phase, delta| match phase {
                         0 => waiting(icon),
@@ -123,7 +124,11 @@ impl RenderOnce for Spinner {
                 )
                 .into_any_element(),
             None => icon
-                .with_animation("spinner-rotate", Animation::new(ROTATION).repeat(), rotate)
+                .with_animation(
+                    "spinner-rotate",
+                    Animation::new(SPIN_ROTATION).repeat(),
+                    rotate,
+                )
                 .into_any_element(),
         };
 

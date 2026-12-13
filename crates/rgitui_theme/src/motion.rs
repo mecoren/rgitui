@@ -4,9 +4,9 @@
 //! The values follow Zed (`crates/ui/src/styles/animation.rs`): short, eased
 //! out, no bounce, and no exit animations that would keep a dismissed surface
 //! over the content the user is reaching for. Motion is only for showing where
-//! something came from or that a state changed. A control that follows the
-//! pointer (a button's face under hover and press) eases with [`spring`], so
-//! it can turn back mid-flight; nothing animates on every keypress or scroll.
+//! something came from or that a state changed. A control's face under the
+//! pointer switches at once, as Argus's do; nothing animates on every
+//! keypress or scroll.
 //!
 //! Every helper builds a [`gpui::Animation`], and gpui's `AnimationExt`
 //! renders the end state without scheduling frames while
@@ -15,15 +15,15 @@
 
 use std::time::Duration;
 
-use gpui::{Animation, SpringConfig};
+use gpui::Animation;
 
 /// How long a transition runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MotionDuration {
-    /// 83ms. Hover and press feedback, following Fluent's fast fade.
-    Hover,
-    /// 167ms. Small things near the pointer: menus, tooltips, a chevron
-    /// turning, a toggle's state change.
+    /// 150ms. A tooltip's entrance, as Argus's component library draws it.
+    Tooltip,
+    /// 167ms. Small things near the pointer: menus, a chevron turning, a
+    /// toggle's state change.
     Fast,
     /// 167ms. Surfaces that enter: popovers, dialogs, toasts, the palette.
     Standard,
@@ -35,7 +35,7 @@ pub enum MotionDuration {
 impl MotionDuration {
     pub const fn millis(self) -> u64 {
         match self {
-            MotionDuration::Hover => 83,
+            MotionDuration::Tooltip => 150,
             MotionDuration::Fast | MotionDuration::Standard => 167,
             MotionDuration::Slow => 250,
         }
@@ -62,6 +62,8 @@ pub enum MotionEasing {
     /// Fluent's curve for something moving between two places:
     /// `cubic-bezier(0.33, 0, 0.1, 1)`.
     Move,
+    /// `ease_out_cubic`: `1 - (1 - t)^3`, the curve Argus's tooltip enters on.
+    OutCubic,
 }
 
 /// A CSS cubic-bezier timing function sampled at `t`.
@@ -98,6 +100,10 @@ impl MotionEasing {
             MotionEasing::Enter => bezier(0.33, 1.0, 0.68, 1.0, t),
             MotionEasing::Exit => bezier(0.7, 0.0, 1.0, 0.5, t),
             MotionEasing::Move => bezier(0.33, 0.0, 0.1, 1.0, t),
+            MotionEasing::OutCubic => {
+                let u = 1.0 - t;
+                1.0 - u * u * u
+            }
         }
     }
 }
@@ -105,20 +111,6 @@ impl MotionEasing {
 /// A one-shot animation with a token duration and easing.
 pub fn animation(duration: MotionDuration, easing: MotionEasing) -> Animation {
     Animation::new(duration.duration()).with_easing(move |t| easing.apply(t))
-}
-
-/// A critically damped spring that comes to rest in about `duration`.
-///
-/// For state that can change while it is still moving: a pointer entering a
-/// button and leaving again before its face has faded in. Retargeting a
-/// spring keeps its position and velocity, so the face turns back from
-/// wherever it is drawn instead of restarting, and critical damping means it
-/// never overshoots the colour it is heading for.
-pub fn spring(duration: MotionDuration) -> SpringConfig {
-    // A critically damped spring is within 1% of its target after about
-    // 6.6 / ω0 seconds; 8 / ω0 leaves room for gpui's own settling tolerance.
-    let omega = 8.0 / duration.duration().as_secs_f32();
-    SpringConfig::new(omega * omega, 2.0 * omega, 1.0)
 }
 
 /// Linear interpolation between `from` and `to` at eased progress `delta`.
@@ -146,21 +138,26 @@ mod tests {
     #[test]
     fn durations_stay_in_the_short_range() {
         for duration in [
-            MotionDuration::Hover,
+            MotionDuration::Tooltip,
             MotionDuration::Fast,
             MotionDuration::Standard,
             MotionDuration::Slow,
         ] {
             assert!((80..=250).contains(&duration.millis()), "{duration:?}");
         }
-        assert!(MotionDuration::Hover.millis() < MotionDuration::Fast.millis());
+        assert!(MotionDuration::Tooltip.millis() < MotionDuration::Fast.millis());
         assert!(MotionDuration::Fast.millis() <= MotionDuration::Standard.millis());
         assert!(MotionDuration::Standard.millis() < MotionDuration::Slow.millis());
     }
 
     #[test]
     fn every_easing_starts_at_zero_ends_at_one_and_never_overshoots() {
-        for easing in [MotionEasing::Enter, MotionEasing::Exit, MotionEasing::Move] {
+        for easing in [
+            MotionEasing::Enter,
+            MotionEasing::Exit,
+            MotionEasing::Move,
+            MotionEasing::OutCubic,
+        ] {
             assert_eq!(easing.apply(0.0), 0.0, "{easing:?}");
             assert!((easing.apply(1.0) - 1.0).abs() < 1e-6, "{easing:?}");
             let mut previous = 0.0;
@@ -177,28 +174,12 @@ mod tests {
     fn enter_front_loads_and_exit_back_loads() {
         assert!(MotionEasing::Enter.apply(0.5) > 0.5);
         assert!(MotionEasing::Exit.apply(0.5) < 0.5);
+        assert!(MotionEasing::OutCubic.apply(0.5) > 0.5);
     }
 
     #[test]
-    fn the_spring_never_overshoots_and_settles_within_its_token() {
-        for duration in [
-            MotionDuration::Hover,
-            MotionDuration::Fast,
-            MotionDuration::Standard,
-            MotionDuration::Slow,
-        ] {
-            let (omega, ratio) = spring(duration).canonical();
-            assert!(
-                (ratio - 1.0).abs() < 1e-6,
-                "critically damped: {duration:?}"
-            );
-            assert!(omega > 0.0, "{duration:?}");
-        }
-
-        // A longer token settles more slowly than a shorter one.
-        let (slow, _) = spring(MotionDuration::Slow).canonical();
-        let (fast, _) = spring(MotionDuration::Fast).canonical();
-        assert!(fast > slow);
+    fn out_cubic_is_the_cubic_s_own_ease_out() {
+        assert!((MotionEasing::OutCubic.apply(0.25) - 0.578125).abs() < 1e-6);
     }
 
     #[test]

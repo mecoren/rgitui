@@ -6,8 +6,8 @@ use gpui::{
 use rgitui_i18n::t;
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
 use rgitui_ui::{
-    hover_face, transparent, Face, Icon, IconName, IconSize, KeyBinding, Label, LabelSize, Tooltip,
-    WindowControl, WindowControlType,
+    hover_face, icon_probe, transparent, Face, Icon, IconName, IconSize, KeyBinding, Label,
+    LabelSize, Tooltip, WindowControl, WindowControlType,
 };
 
 use crate::keymap;
@@ -298,6 +298,8 @@ impl TitleBar {
             .gap(px(5.))
             .min_w_0()
             .rounded_medium()
+            // The resting text colour, which the pressed face dims.
+            .text_color(colors.text)
             .child(
                 Icon::new(IconName::Workspace)
                     .size(IconSize::Small)
@@ -307,7 +309,8 @@ impl TitleBar {
                 Label::new(name)
                     .size(LabelSize::Default)
                     .weight(gpui::FontWeight::MEDIUM)
-                    .truncate(),
+                    .truncate()
+                    .inherit_text_color(),
             )
             .child(
                 Icon::new(IconName::ChevronDown)
@@ -317,6 +320,7 @@ impl TitleBar {
         let clickable = on_click.is_some();
         let face = if clickable {
             Face::new(transparent(Some(hover_bg)), hover_bg, active_bg)
+                .pressed_text(colors.text_muted)
         } else {
             Face::still(transparent(Some(hover_bg)))
         };
@@ -354,6 +358,7 @@ impl TitleBar {
         let button = claim_presses(
             div()
                 .id(id)
+                .relative()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -362,7 +367,14 @@ impl TitleBar {
                 .cursor_pointer()
                 .tooltip(tooltip)
                 .on_click(on_click)
-                .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted)),
+                .child(
+                    Icon::new(icon)
+                        .size(IconSize::Small)
+                        .color(Color::Muted)
+                        .animated(ElementId::Name(id.into())),
+                )
+                // The pointer coming onto the button moves its icon, as in Argus.
+                .child(icon_probe(ElementId::Name(id.into()))),
         );
         hover_face(
             button,
@@ -392,15 +404,23 @@ impl TitleBar {
             .gap(px(5.))
             .min_w_0()
             .rounded_medium()
+            // The resting text colour, which the pressed face dims.
+            .text_color(colors.text)
             .child(
                 Icon::new(IconName::Folder)
                     .size(IconSize::Small)
                     .color(Color::Muted),
             )
-            .child(Label::new(name).size(LabelSize::Default).truncate());
+            .child(
+                Label::new(name)
+                    .size(LabelSize::Default)
+                    .truncate()
+                    .inherit_text_color(),
+            );
         let clickable = on_click.is_some();
         let face = if clickable {
             Face::new(transparent(Some(hover_bg)), hover_bg, active_bg)
+                .pressed_text(colors.text_muted)
         } else {
             Face::still(transparent(Some(hover_bg)))
         };
@@ -617,14 +637,13 @@ impl TitleBar {
                 })
                 .window_control_area(area)
                 .child(glyph);
-            // Flush with the window edge, so these fade in place rather than
-            // rising out of the title bar.
+            // Flush with the window edge, as the platform's caption buttons are.
             let face = if is_close {
                 Face::new(close_bg.opacity(0.0), close_bg, close_bg.opacity(0.8))
             } else {
                 Face::new(transparent(Some(hover_bg)), hover_bg, active_bg)
             };
-            hover_face(el, ElementId::Name(id.into()), face.anchored(), window, cx)
+            hover_face(el, ElementId::Name(id.into()), face, window, cx)
         };
 
         div()

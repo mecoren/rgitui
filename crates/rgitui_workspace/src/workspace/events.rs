@@ -3802,6 +3802,31 @@ fn register_ai_target(
         .ok();
 }
 
+/// Refreshes `project` with the toolbar's Refresh button turning while it
+/// runs, and for at least one whole turn, so a refresh that is over at once
+/// still shows that it ran.
+pub(super) fn refresh_project(
+    project: &Entity<GitProject>,
+    toolbar: &Entity<Toolbar>,
+    cx: &mut Context<Workspace>,
+) {
+    toolbar.update(cx, |toolbar, cx| toolbar.set_refreshing(true, cx));
+    let task = project.update(cx, |project, cx| project.refresh(cx));
+    let toolbar = toolbar.clone();
+    cx.spawn(async move |_this, cx: &mut gpui::AsyncApp| {
+        let started = Instant::now();
+        let _ = task.await;
+        let left = rgitui_ui::SPIN_ROTATION.saturating_sub(started.elapsed());
+        if !left.is_zero() {
+            cx.background_executor().timer(left).await;
+        }
+        cx.update(|cx| {
+            toolbar.update(cx, |toolbar, cx| toolbar.set_refreshing(false, cx));
+        });
+    })
+    .detach();
+}
+
 pub(super) fn subscribe_toolbar(
     cx: &mut Context<Workspace>,
     project: &Entity<GitProject>,
@@ -3849,9 +3874,7 @@ pub(super) fn subscribe_toolbar(
                 });
             }
             ToolbarEvent::Refresh => {
-                _project.update(cx, |proj, cx| {
-                    proj.refresh(cx).detach();
-                });
+                refresh_project(&_project, &_toolbar, cx);
             }
             ToolbarEvent::Settings => {
                 this.open_or_focus_settings(cx);

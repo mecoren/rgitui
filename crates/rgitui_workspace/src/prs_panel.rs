@@ -35,7 +35,7 @@ use rgitui_i18n::{key, t, tp};
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
 use rgitui_ui::{
     scrollable, Button, ButtonSize, ButtonStyle, EmptyState, Icon, IconButton, IconName, IconSize,
-    Label, LabelSize, Scrollbar, Spinner, SpinnerSize, TextInput, TintColor,
+    Label, LabelSize, Scrollbar, TextInput, TintColor,
 };
 
 use crate::keymap;
@@ -1387,28 +1387,18 @@ impl PrsPanel {
                         this.open_create_pr_dialog(cx);
                     })),
             )
-            .child(if self.list_loading && !self.prs.is_empty() {
+            .child(
                 // The rows stay put while GitHub is asked whether they
-                // changed; the refresh button turning is all that says so.
-                div()
-                    .flex_none()
-                    .px_1()
-                    .child(
-                        Spinner::new()
-                            .size(SpinnerSize::Small)
-                            .delayed_from(IconName::Refresh, Color::Muted),
-                    )
-                    .into_any_element()
-            } else {
+                // changed; the icon turning is all that says so.
                 IconButton::new("prs-refresh", IconName::Refresh)
                     .size(ButtonSize::Compact)
                     .style(ButtonStyle::Subtle)
+                    .loading(self.list_loading)
                     .tooltip(t!("common.refresh"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.force_fetch_prs(cx);
-                    }))
-                    .into_any_element()
-            })
+                    })),
+            )
             .into_any_element()
     }
 

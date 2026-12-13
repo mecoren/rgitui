@@ -665,9 +665,7 @@ impl Workspace {
             }
             CommandId::MergeBranch => self.open_ref_picker(RefPickerMode::Merge, cx),
             CommandId::Refresh => {
-                tab.project.update(cx, |proj, cx| {
-                    proj.refresh(cx).detach();
-                });
+                super::events::refresh_project(&tab.project, &tab.toolbar, cx);
             }
             CommandId::Search => {
                 // As in `toggle_graph_search`: a hidden graph comes back with

@@ -5,7 +5,9 @@ use gpui::{
 };
 use rgitui_theme::{ActiveTheme, Color, Radius, StyledExt};
 
-use crate::{hover_face, transparent, Face, Icon, IconName, IconSize, Label, LabelSize, Tooltip};
+use crate::{
+    hover_face, icon_probe, transparent, Face, Icon, IconName, IconSize, Label, LabelSize, Tooltip,
+};
 
 /// A tooltip factory closure matching GPUI's native `.tooltip()` signature.
 type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
@@ -83,20 +85,29 @@ struct ResolvedColors {
     border: Option<Hsla>,
 }
 
+/// A colour lifted a little, as Argus brightens a filled button under the
+/// pointer: its lightness times 1.08, as the interface's `brightness(1.08)`.
+fn brighter(color: Hsla) -> Hsla {
+    Hsla {
+        l: (color.l * 1.08).min(1.0),
+        ..color
+    }
+}
+
 impl ButtonStyle {
     fn colors(self, cx: &App) -> ResolvedColors {
         let colors = cx.colors();
         match self {
             ButtonStyle::Primary => ResolvedColors {
                 background: Some(colors.accent),
-                hover: Some(colors.accent_hover),
-                active: Some(colors.accent_active),
+                hover: Some(brighter(colors.accent)),
+                active: Some(colors.accent.opacity(0.9)),
                 border: None,
             },
             ButtonStyle::Filled => ResolvedColors {
                 background: Some(colors.element_background),
                 hover: Some(colors.element_hover),
-                active: Some(colors.element_active),
+                active: Some(colors.ghost_element_active),
                 border: None,
             },
             ButtonStyle::Subtle => ResolvedColors {
@@ -108,7 +119,7 @@ impl ButtonStyle {
             ButtonStyle::Outlined => ResolvedColors {
                 background: Some(colors.element_background),
                 hover: Some(colors.element_hover),
-                active: Some(colors.element_active),
+                active: Some(colors.ghost_element_active),
                 border: Some(colors.border),
             },
             ButtonStyle::Tinted(tint) => {
@@ -281,13 +292,22 @@ impl RenderOnce for ButtonLike {
             Face::still(still)
         } else if self.selected && !self.style.is_solid() {
             let selected = colors.ghost_element_selected;
-            Face::new(selected, selected, resolved.active.unwrap_or(selected))
+            // As Argus's selected navigation keeps its fill while pressed, a
+            // selected ghost button has one face it never leaves.
+            Face::new(selected, selected, selected)
         } else {
             let rest = resolved
                 .background
                 .unwrap_or_else(|| transparent(resolved.hover));
             let hover = resolved.hover.unwrap_or(rest);
-            Face::new(rest, hover, resolved.active.unwrap_or(hover))
+            let face = Face::new(rest, hover, resolved.active.unwrap_or(hover));
+            if matches!(self.style, ButtonStyle::Primary | ButtonStyle::Tinted(_)) {
+                face
+            } else {
+                // Held down, the label dims to the secondary ink, as Argus
+                // dims a plain button's text while its fill darkens.
+                face.pressed_text(colors.text_muted)
+            }
         };
 
         // Every style carries a 1px border, transparent unless the style draws
@@ -330,7 +350,11 @@ impl RenderOnce for ButtonLike {
                 .text_color(colors.text_disabled)
                 .cursor_not_allowed();
         } else {
-            container = container.cursor(CursorStyle::PointingHand);
+            // A label that takes its colour from the button follows the face:
+            // at rest the text colour, while held the secondary ink.
+            container = container
+                .text_color(colors.text)
+                .cursor(CursorStyle::PointingHand);
 
             container = if self.style == ButtonStyle::Primary {
                 // The usual ring is the accent, which vanishes on an accent
@@ -379,8 +403,8 @@ impl RenderOnce for ButtonLike {
             container = container.tooltip(move |window, cx| tooltip(window, cx));
         }
 
-        // The face eases between rest, hover and press rather than snapping
-        // between them, as Argus's controls do.
+        // The face switches at once as the pointer enters, holds and leaves,
+        // as Argus's controls do.
         hover_face(container, self.id, face, window, cx)
     }
 }
@@ -517,11 +541,20 @@ impl RenderOnce for Button {
             Icon::new(name)
                 .size(self.size.icon_size())
                 .color(label_color)
+                .animated(self.id.clone())
         });
+        // A plain label takes the button's own text colour, so the face can dim
+        // it while the button is held; an icon keeps the colour it is drawn
+        // with, as in Argus.
         let label_el = Label::new(self.label)
             .size(self.size.label_size())
-            .color(label_color);
+            .color(label_color)
+            .when(matches!(label_color, Color::Default), |label| {
+                label.inherit_text_color()
+            });
 
+        let control = self.id.clone();
+        let has_icon = self.icon.is_some();
         let mut base = ButtonLike::new(self.id)
             .style(self.style)
             .size(self.size)
@@ -535,9 +568,15 @@ impl RenderOnce for Button {
             base = base.tooltip(tooltip);
         }
 
-        match self.icon_position {
+        let element = match self.icon_position {
             IconPosition::Start => base.children(icon_el).child(label_el),
             IconPosition::End => base.child(label_el).children(icon_el),
+        };
+        // The pointer coming onto the button moves its icon, as in Argus.
+        if has_icon && !self.disabled {
+            element.child(icon_probe(control))
+        } else {
+            element
         }
     }
 }
@@ -552,6 +591,7 @@ pub struct IconButton {
     size: ButtonSize,
     disabled: bool,
     selected: bool,
+    loading: bool,
     tab_index: isize,
     tooltip: Option<TooltipBuilder>,
     on_click: Option<crate::ClickHandler>,
@@ -567,6 +607,7 @@ impl IconButton {
             size: ButtonSize::Default,
             disabled: false,
             selected: false,
+            loading: false,
             tab_index: 0,
             tooltip: None,
             on_click: None,
@@ -614,6 +655,13 @@ impl IconButton {
         self
     }
 
+    /// While `loading`, the icon turns a full circle each second, as the
+    /// spinner does: for a button whose click starts work that takes a while.
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
     /// Set the keyboard tab-navigation index. Defaults to `0`, which makes the
     /// button focusable and reachable via Tab.
     pub fn tab_index(mut self, tab_index: isize) -> Self {
@@ -640,9 +688,12 @@ impl RenderOnce for IconButton {
             self.style.label_color(cx).unwrap_or(self.color)
         };
 
+        let control = self.id.clone();
         let icon_el = Icon::new(self.icon)
             .size(self.size.icon_size())
-            .color(icon_color);
+            .color(icon_color)
+            .spinning(self.loading)
+            .animated(control.clone());
 
         let mut base = ButtonLike::new(self.id)
             .style(self.style)
@@ -657,14 +708,18 @@ impl RenderOnce for IconButton {
             base = base.tooltip(tooltip);
         }
 
-        base.child(icon_el)
+        let button = base.child(icon_el);
+        // The pointer coming onto the button moves its icon, as in Argus.
+        if self.disabled {
+            button
+        } else {
+            button.child(icon_probe(control))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use gpui::{div, point, px, Context, MouseButton, ParentElement, Render};
     use rgitui_test_support::ViewTest;
 
@@ -688,14 +743,13 @@ mod tests {
         view.app().run_until_parked();
         view.simulate_mouse_move(point(px(600.), px(400.)));
         view.app().run_until_parked();
-        view.app().advance_clock(Duration::from_millis(500));
         let _ = next_frame(&mut view);
         view
     }
 
     /// Delivers the next frame and reports how many frame callbacks were
     /// waiting for it: zero means nothing asked to be drawn again.
-    fn next_frame(view: &mut ViewTest<Page>) -> usize {
+    fn next_frame<V: Render>(view: &mut ViewTest<V>) -> usize {
         let callbacks = view.update(|_, window, cx| window.simulate_next_frame(cx));
         view.app().run_until_parked();
         callbacks
@@ -713,37 +767,88 @@ mod tests {
     }
 
     #[test]
-    fn the_face_eases_in_under_the_pointer_and_out_again() {
+    fn the_face_switches_at_once_under_the_pointer_and_out_again() {
         let mut view = open();
 
         point_at_button(&mut view);
-        assert!(next_frame(&mut view) > 0, "hovering starts the face easing");
-
-        // The spring settles, and the button stops asking to be drawn.
-        view.app().advance_clock(Duration::from_millis(500));
-        next_frame(&mut view);
-        assert_eq!(next_frame(&mut view), 0, "the face comes to rest");
+        assert_eq!(
+            next_frame(&mut view),
+            0,
+            "hovering draws no animation frames"
+        );
 
         view.simulate_mouse_move(point(px(600.), px(400.)));
         view.app().run_until_parked();
-        assert!(next_frame(&mut view) > 0, "leaving eases the face back out");
+        assert_eq!(next_frame(&mut view), 0, "leaving draws none either");
     }
 
     #[test]
-    fn holding_the_button_down_eases_it_into_its_press() {
+    fn holding_the_button_down_switches_it_at_once() {
         let mut view = open();
         point_at_button(&mut view);
-        view.app().advance_clock(Duration::from_millis(500));
-        next_frame(&mut view);
         assert_eq!(next_frame(&mut view), 0);
 
         view.simulate_mouse_down(point(px(10.), px(10.)), MouseButton::Left);
         view.app().run_until_parked();
-        assert!(next_frame(&mut view) > 0, "a press eases the face down");
+        assert_eq!(
+            next_frame(&mut view),
+            0,
+            "a press draws no animation frames"
+        );
 
         view.simulate_mouse_up(point(px(10.), px(10.)), MouseButton::Left);
         view.app().run_until_parked();
-        assert!(next_frame(&mut view) > 0, "letting go eases it back up");
+        assert_eq!(next_frame(&mut view), 0, "letting go draws none either");
+    }
+
+    #[test]
+    fn pointing_at_an_icon_button_sets_its_icon_moving() {
+        struct IconPage;
+
+        impl Render for IconPage {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(IconButton::new("settings-icon", IconName::Settings))
+            }
+        }
+
+        let mut view = ViewTest::open(|_, _| IconPage);
+        view.app().run_until_parked();
+        view.simulate_mouse_move(point(px(600.), px(400.)));
+        view.app().run_until_parked();
+        let _ = next_frame(&mut view);
+
+        view.simulate_mouse_move(point(px(10.), px(10.)));
+        view.app().run_until_parked();
+        assert!(
+            next_frame(&mut view) > 0,
+            "the icon moves as the pointer comes onto the button"
+        );
+    }
+
+    #[test]
+    fn a_loading_icon_keeps_turning() {
+        struct Loading;
+
+        impl Render for Loading {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(IconButton::new("refresh", IconName::Refresh).loading(true))
+            }
+        }
+
+        let mut view = ViewTest::open(|_, _| Loading);
+        view.app().run_until_parked();
+        assert!(
+            next_frame(&mut view) > 0,
+            "a loading icon asks for animation frames"
+        );
+        assert!(
+            next_frame(&mut view) > 0,
+            "and keeps asking, rather than turning once"
+        );
     }
 
     #[test]
