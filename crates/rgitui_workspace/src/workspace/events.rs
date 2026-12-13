@@ -20,13 +20,13 @@ use crate::{
     cache::LruCache, BisectView, BisectViewEvent, BlameView, BlameViewEvent, BranchDialog,
     BranchDialogEvent, CommandPalette, CommandPaletteEvent, CommitPanel, CommitPanelEvent,
     ConfirmAction, ConfirmDialog, ConfirmDialogEvent, CreatePrDialog, CreatePrDialogEvent,
-    DetailPanel, DetailPanelEvent, FileHistoryView, FileHistoryViewEvent, GlobalSearchView,
-    GlobalSearchViewEvent, IdentityDialog, IdentityDialogEvent, InteractiveRebase,
-    InteractiveRebaseEvent, ReflogView, ReflogViewEvent, RemoteDialog, RemoteDialogEvent,
-    RenameDialog, RenameDialogEvent, RepoCloneDialog, RepoCloneEvent, RepoOpener, RepoOpenerEvent,
-    ShortcutsHelp, ShortcutsHelpEvent, Sidebar, SidebarEvent, StashBranchDialog,
-    StashBranchDialogEvent, StashSaveDialog, StashSaveDialogEvent, SubmoduleView,
-    SubmoduleViewEvent, TagDialog, TagDialogEvent, ToastKind, Toolbar, ToolbarEvent,
+    DetailPanel, DetailPanelEvent, FileHistoryView, FileHistoryViewEvent, FileRenameDialog,
+    FileRenameDialogEvent, GlobalSearchView, GlobalSearchViewEvent, IdentityDialog,
+    IdentityDialogEvent, InteractiveRebase, InteractiveRebaseEvent, ReflogView, ReflogViewEvent,
+    RemoteDialog, RemoteDialogEvent, RenameDialog, RenameDialogEvent, RepoCloneDialog,
+    RepoCloneEvent, RepoOpener, RepoOpenerEvent, ShortcutsHelp, ShortcutsHelpEvent, Sidebar,
+    SidebarEvent, StashBranchDialog, StashBranchDialogEvent, StashSaveDialog, StashSaveDialogEvent,
+    SubmoduleView, SubmoduleViewEvent, TagDialog, TagDialogEvent, ToastKind, Toolbar, ToolbarEvent,
     WorktreeDialog, WorktreeDialogEvent,
 };
 
@@ -687,6 +687,102 @@ pub(super) fn subscribe_rename_dialog(
                 }
             },
             RenameDialogEvent::Dismissed => {}
+        },
+    )
+    .detach();
+}
+
+pub(super) fn subscribe_file_rename_dialog(
+    cx: &mut Context<Workspace>,
+    dialog: &Entity<FileRenameDialog>,
+) {
+    cx.subscribe(
+        dialog,
+        |this, _dialog, event: &FileRenameDialogEvent, cx| match event {
+            FileRenameDialogEvent::Rename { path, new_name } => {
+                let relative = PathBuf::from(path);
+                let new_name = new_name.clone();
+                let Some(tab) = this.tabs.get(this.active_tab) else {
+                    return;
+                };
+                let project = tab.project.clone();
+                let repo_path = project.read(cx).repo_path().to_path_buf();
+                let worktree_path = this.effective_worktree_path(cx);
+                let old_absolute = worktree_path.join(&relative);
+                let old_display = relative.to_string_lossy().into_owned();
+                let repo_path_for_undo = repo_path.clone();
+                let worktree_for_task = worktree_path.clone();
+                let new_name_for_task = new_name.clone();
+                cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            rgitui_git::file_ops::rename_worktree_file(
+                                &repo_path,
+                                &worktree_for_task,
+                                &relative,
+                                &new_name_for_task,
+                            )
+                            .map_err(|error| error.to_string())
+                        })
+                        .await;
+                    cx.update(|cx| {
+                        this.update(cx, |this, cx| match result {
+                            Ok(new_relative) => {
+                                project.update(cx, |proj, cx| {
+                                    proj.refresh(cx).detach();
+                                });
+                                if let Some(tab) = this.tabs.get(this.active_tab) {
+                                    let showing = tab
+                                        .diff_viewer
+                                        .read(cx)
+                                        .file_path()
+                                        .is_some_and(|shown| shown == old_display.as_str());
+                                    if showing {
+                                        tab.diff_viewer.update(cx, |diff, cx| diff.clear(cx));
+                                    }
+                                }
+                                let new_absolute = worktree_path.join(&new_relative);
+                                let label = msg!("file_ops.renamed", name = new_name.clone());
+                                let toast =
+                                    rgitui_i18n::t!("file_ops.renamed", name = new_name.clone())
+                                        .to_string();
+                                let undo = UndoAction::RenameFileBack {
+                                    from: new_absolute,
+                                    to: old_absolute,
+                                };
+                                let id = this.push_undo_for_paths(
+                                    label,
+                                    undo,
+                                    repo_path_for_undo,
+                                    worktree_path.clone(),
+                                    cx,
+                                );
+                                let workspace = cx.entity().downgrade();
+                                this.show_toast_with_action(
+                                    toast,
+                                    ToastKind::Success,
+                                    rgitui_i18n::t!("workspace.undo.action").to_string(),
+                                    move |_event, _window, cx| {
+                                        workspace
+                                            .update(cx, |this, cx| this.undo_entry(id, cx))
+                                            .ok();
+                                    },
+                                    cx,
+                                );
+                            }
+                            Err(error) => this.show_toast(
+                                rgitui_i18n::t!("file_ops.rename_failed", error = error),
+                                ToastKind::Error,
+                                cx,
+                            ),
+                        })
+                        .ok();
+                    });
+                })
+                .detach();
+            }
+            FileRenameDialogEvent::Dismissed => {}
         },
     )
     .detach();
@@ -1954,6 +2050,97 @@ pub(super) fn subscribe_sidebar(
                 this.dialogs.confirm_dialog.update(cx, |cd, cx| {
                     cd.show_visible(ConfirmAction::DiscardDir { dir, paths }, cx);
                 });
+            }
+            SidebarEvent::FileRenameRequested(path) => {
+                let path = path.clone();
+                this.dialogs
+                    .file_rename_dialog
+                    .update(cx, |dialog, cx| dialog.show_visible(path, cx));
+            }
+            SidebarEvent::FileDelete(path) => {
+                let relative = PathBuf::from(path);
+                let Some(tab) = this.tabs.get(this.active_tab) else {
+                    return;
+                };
+                let project = tab.project.clone();
+                let repo_path = project.read(cx).repo_path().to_path_buf();
+                let worktree_path = this.effective_worktree_path(cx);
+                let worktree_for_task = worktree_path.clone();
+                let deleted_display = relative.to_string_lossy().into_owned();
+                let repo_path_for_undo = repo_path.clone();
+                let display_name = relative
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| relative.display().to_string());
+                cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::file_trash::stage_delete(
+                                &repo_path,
+                                &worktree_for_task,
+                                &relative,
+                                &crate::file_trash::cache_root(),
+                            )
+                            .map_err(|error| error.to_string())
+                        })
+                        .await;
+                    cx.update(|cx| {
+                        this.update(cx, |this, cx| match result {
+                            Ok(staged) => {
+                                project.update(cx, |proj, cx| {
+                                    proj.refresh(cx).detach();
+                                });
+                                if let Some(tab) = this.tabs.get(this.active_tab) {
+                                    let showing = tab
+                                        .diff_viewer
+                                        .read(cx)
+                                        .file_path()
+                                        .is_some_and(|shown| shown == deleted_display.as_str());
+                                    if showing {
+                                        tab.diff_viewer.update(cx, |diff, cx| diff.clear(cx));
+                                    }
+                                }
+                                let label = msg!("file_ops.deleted", name = display_name.clone());
+                                let toast = rgitui_i18n::t!(
+                                    "file_ops.deleted",
+                                    name = display_name.clone()
+                                )
+                                .to_string();
+                                let undo = UndoAction::RestoreDeletedFile {
+                                    rollback_path: staged.entry.rollback_path,
+                                    original_path: staged.entry.original_path,
+                                };
+                                let id = this.push_undo_for_paths(
+                                    label,
+                                    undo,
+                                    repo_path_for_undo,
+                                    worktree_path.clone(),
+                                    cx,
+                                );
+                                let workspace = cx.entity().downgrade();
+                                this.show_toast_with_action(
+                                    toast,
+                                    ToastKind::Success,
+                                    rgitui_i18n::t!("workspace.undo.action").to_string(),
+                                    move |_event, _window, cx| {
+                                        workspace
+                                            .update(cx, |this, cx| this.undo_entry(id, cx))
+                                            .ok();
+                                    },
+                                    cx,
+                                );
+                            }
+                            Err(error) => this.show_toast(
+                                rgitui_i18n::t!("file_ops.delete_failed", error = error),
+                                ToastKind::Error,
+                                cx,
+                            ),
+                        })
+                        .ok();
+                    });
+                })
+                .detach();
             }
             SidebarEvent::StashSelected(index) => {
                 let idx = *index;

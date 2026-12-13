@@ -431,6 +431,10 @@ commands! {
         ToggleStageRow "s" [hidden];
         /// Discard the selected change, or delete the selected branch, tag or stash.
         DiscardRow ["x", "delete" in "Sidebar && !modal"] [hidden];
+        /// Rename the selected working-tree file.
+        FileRename "f2" [hidden];
+        /// Delete the selected working-tree file to the rollback area.
+        FileDeleteToTrash "shift-delete" [hidden];
         /// Filter the branch list.
         FilterBranches ["/", "secondary-f" in "Sidebar && !modal"] [hidden];
     }

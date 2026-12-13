@@ -587,6 +587,7 @@ impl Workspace {
         let tag_dialog = cx.new(crate::TagDialog::new);
         let worktree_dialog = cx.new(crate::WorktreeDialog::new);
         let rename_dialog = cx.new(crate::RenameDialog::new);
+        let file_rename_dialog = cx.new(crate::FileRenameDialog::new);
         let remote_dialog = cx.new(crate::RemoteDialog::new);
         let confirm_dialog = cx.new(crate::ConfirmDialog::new);
         let stash_save_dialog = cx.new(crate::StashSaveDialog::new);
@@ -616,6 +617,7 @@ impl Workspace {
         events::subscribe_tag_dialog(cx, &tag_dialog);
         events::subscribe_worktree_dialog(cx, &worktree_dialog);
         events::subscribe_rename_dialog(cx, &rename_dialog);
+        events::subscribe_file_rename_dialog(cx, &file_rename_dialog);
         events::subscribe_remote_dialog(cx, &remote_dialog);
         events::subscribe_confirm_dialog(cx, &confirm_dialog);
         events::subscribe_stash_save_dialog(cx, &stash_save_dialog);
@@ -649,6 +651,34 @@ impl Workspace {
         };
         layout.apply(&layout_settings);
 
+        // Finish deletes left behind by a previous run, then keep this run's
+        // undo window moving to the recycle bin in the background.
+        let trash_root = crate::file_trash::cache_root();
+        cx.spawn(
+            async move |_this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                let root = trash_root.clone();
+                let _ = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::file_trash::purge_stale(&root, &crate::file_trash::OsTrash);
+                    })
+                    .await;
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(30))
+                        .await;
+                    let root = trash_root.clone();
+                    let _ = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::file_trash::sweep_expired(&root, &crate::file_trash::OsTrash);
+                        })
+                        .await;
+                }
+            },
+        )
+        .detach();
+
         Self {
             tabs: Vec::new(),
             active_tab: 0,
@@ -659,6 +689,7 @@ impl Workspace {
                 branch_dialog,
                 tag_dialog,
                 rename_dialog,
+                file_rename_dialog,
                 remote_dialog,
                 confirm_dialog,
                 stash_save_dialog,

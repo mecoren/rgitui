@@ -2,9 +2,10 @@ use gpui::{Bounds, Entity, EntityId, FocusHandle, Pixels, WeakEntity, WeakFocusH
 use rgitui_git::GitOperationUpdate;
 
 use crate::{
-    BranchDialog, CommandPalette, CommitPanel, ConfirmDialog, CreatePrDialog, InteractiveRebase,
-    OperationProgressDialog, RenameDialog, RepoCloneDialog, RepoOpener, ShortcutsHelp,
-    StashBranchDialog, StashSaveDialog, TagDialog, ThemeEditorDialog, WorktreeDialog,
+    BranchDialog, CommandPalette, CommitPanel, ConfirmDialog, CreatePrDialog, FileRenameDialog,
+    InteractiveRebase, OperationProgressDialog, RenameDialog, RepoCloneDialog, RepoOpener,
+    ShortcutsHelp, StashBranchDialog, StashSaveDialog, TagDialog, ThemeEditorDialog,
+    WorktreeDialog,
 };
 
 use super::focus::{DrawnPanels, OverlayFocus};
@@ -105,6 +106,7 @@ pub(crate) struct DialogState {
     pub branch_dialog: Entity<BranchDialog>,
     pub tag_dialog: Entity<TagDialog>,
     pub rename_dialog: Entity<RenameDialog>,
+    pub file_rename_dialog: Entity<FileRenameDialog>,
     pub remote_dialog: Entity<crate::RemoteDialog>,
     pub confirm_dialog: Entity<ConfirmDialog>,
     pub stash_save_dialog: Entity<StashSaveDialog>,

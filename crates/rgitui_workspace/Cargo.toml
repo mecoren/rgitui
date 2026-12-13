@@ -38,9 +38,12 @@ smol.workspace = true
 semver.workspace = true
 urlencoding.workspace = true
 async-channel.workspace = true
+uuid.workspace = true
+trash.workspace = true
 rgitui_perf = { workspace = true, optional = true }
 
 [dev-dependencies]
+tempfile.workspace = true
 # `test-support` unlocks gpui's headless test harness (TestApp, TestAppWindow,
 # keystroke/mouse simulation). Test builds only; normal builds are unaffected.
 gpui = { workspace = true, features = ["test-support"] }

@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod file_ops;
 mod glance;
 mod graph;
 #[cfg(feature = "perf")]

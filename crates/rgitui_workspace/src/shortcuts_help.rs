@@ -362,6 +362,8 @@ fn panel_command_title(id: CommandId) -> Option<&'static str> {
         DiffFindNext => key!("shortcuts.title.diff_find_next"),
         DiffFindPrevious => key!("shortcuts.title.diff_find_previous"),
         DiffFindClose => key!("shortcuts.title.diff_find_close"),
+        FileRename => key!("shortcuts.title.file_rename"),
+        FileDeleteToTrash => key!("shortcuts.title.file_delete_to_trash"),
         NextHunk => key!("shortcuts.title.next_hunk"),
         PrevHunk => key!("shortcuts.title.prev_hunk"),
         ToggleDiffDisplayMode => key!("shortcuts.title.toggle_diff_display_mode"),

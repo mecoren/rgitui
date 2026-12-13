@@ -95,6 +95,10 @@ pub enum SidebarEvent {
     StageAll,
     UnstageAll,
     DiscardFile(String),
+    /// Open the rename dialog for a working-tree file.
+    FileRenameRequested(String),
+    /// Move a working-tree file to the rollback area.
+    FileDelete(String),
     /// Discard every file under a directory row of the unstaged list.
     DiscardDir {
         dir: String,
@@ -1164,6 +1168,8 @@ impl Sidebar {
             CommandId::Confirm => self.activate_keyboard_item(cx),
             CommandId::ToggleStageRow => self.toggle_stage_selected_row(cx),
             CommandId::DiscardRow => self.discard_selected_row(cx),
+            CommandId::FileRename => self.rename_selected_file(cx),
+            CommandId::FileDeleteToTrash => self.delete_selected_file(cx),
             // A command this view does not own falls through to the next handler
             // out, and finally to the focused text field.
             _ => cx.propagate(),
@@ -1213,6 +1219,47 @@ impl Sidebar {
             }
             _ => {}
         }
+    }
+
+    /// Opens the rename dialog for the selected unstaged file.
+    fn rename_selected_file(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.selected_nav_item() else {
+            return;
+        };
+        let SidebarItem::UnstagedFile(index) = item else {
+            return;
+        };
+        let Some(file) = self.unstaged.get(index) else {
+            return;
+        };
+        if matches!(
+            file.kind,
+            FileChangeKind::Conflicted | FileChangeKind::Deleted
+        ) {
+            return;
+        }
+        cx.emit(SidebarEvent::FileRenameRequested(
+            file.path.display().to_string(),
+        ));
+    }
+
+    /// Moves the selected file to the rollback area.
+    fn delete_selected_file(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.selected_nav_item() else {
+            return;
+        };
+        let file = match item {
+            SidebarItem::StagedFile(index) => self.staged.get(index),
+            SidebarItem::UnstagedFile(index) => self.unstaged.get(index),
+            _ => None,
+        };
+        let Some(file) = file else {
+            return;
+        };
+        if file.kind == FileChangeKind::Conflicted || file.kind == FileChangeKind::Deleted {
+            return;
+        }
+        cx.emit(SidebarEvent::FileDelete(file.path.display().to_string()));
     }
 
     /// Discards the selected change, or deletes the selected branch, tag or stash.
@@ -2328,6 +2375,13 @@ enum RowMenuTarget {
         is_locked: bool,
         is_missing: bool,
     },
+    File {
+        path: String,
+        staged: bool,
+        conflicted: bool,
+        can_rename: bool,
+        can_delete: bool,
+    },
 }
 
 /// One entry of a row menu.
@@ -2527,6 +2581,30 @@ impl RowMenuTarget {
                 is_locked,
                 is_missing,
             } => worktree_menu_items(*index, *is_current, *has_branch, *is_locked, *is_missing),
+            RowMenuTarget::File {
+                path,
+                staged,
+                conflicted,
+                can_rename,
+                can_delete,
+            } => {
+                let mut items = Vec::new();
+                if *can_rename && !*staged && !*conflicted {
+                    items.push(RowMenuItem::new(
+                        IconName::Edit,
+                        t!("sidebar.file_rename"),
+                        SidebarEvent::FileRenameRequested(path.clone()),
+                    ));
+                }
+                if *can_delete && !*conflicted {
+                    items.push(RowMenuItem::destructive(
+                        IconName::Trash,
+                        t!("sidebar.file_delete"),
+                        SidebarEvent::FileDelete(path.clone()),
+                    ));
+                }
+                items
+            }
         }
     }
 }
@@ -4747,6 +4825,30 @@ impl FileRowContext {
                     })
                     .ok();
             })
+            .on_mouse_down(MouseButton::Right, {
+                let w_menu = sidebar.clone();
+                let menu_path = path.clone();
+                let can_rename = !staged && !conflicted && kind != FileChangeKind::Deleted;
+                let can_delete = kind != FileChangeKind::Deleted;
+                move |event: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                    Sidebar::place_cursor(&w_menu, nav_index, cx);
+                    w_menu
+                        .update(cx, |this, cx| {
+                            this.show_row_menu(
+                                RowMenuTarget::File {
+                                    path: menu_path.clone(),
+                                    staged,
+                                    conflicted,
+                                    can_rename,
+                                    can_delete,
+                                },
+                                event.position,
+                                cx,
+                            )
+                        })
+                        .ok();
+                }
+            })
             .child(row_glyph(Some(
                 Label::new(kind.short_code())
                     .size(LabelSize::Small)
@@ -4858,6 +4960,9 @@ impl Sidebar {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if target.items().is_empty() {
+            return;
+        }
         self.row_menu = Some(RowMenuState { target, position });
         cx.notify();
     }
@@ -5366,6 +5471,23 @@ mod tests {
             + 2.0 * ROW_MENU_VERTICAL_PADDING
             + 2.0;
         assert_eq!(size.height, px(expected));
+    }
+
+    #[test]
+    fn a_file_menu_offers_only_the_operations_the_file_supports() {
+        let menu = |staged, conflicted, can_rename| {
+            RowMenuTarget::File {
+                path: "a.txt".to_string(),
+                staged,
+                conflicted,
+                can_rename,
+                can_delete: true,
+            }
+            .items()
+        };
+        assert_eq!(menu(false, false, true).len(), 2);
+        assert_eq!(menu(true, false, false).len(), 1);
+        assert!(menu(false, true, false).is_empty());
     }
 
     #[test]

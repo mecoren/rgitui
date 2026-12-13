@@ -67,6 +67,13 @@ pub enum UndoAction {
     RestoreWorktreeFiles {
         snapshots: Vec<rgitui_git::WorktreeFileSnapshot>,
     },
+    /// Undo a delete: move the file back from the rollback area.
+    RestoreDeletedFile {
+        rollback_path: PathBuf,
+        original_path: PathBuf,
+    },
+    /// Undo a rename: rename the file back.
+    RenameFileBack { from: PathBuf, to: PathBuf },
 }
 
 impl UndoEntry {
@@ -361,6 +368,96 @@ impl Workspace {
                 // background and can legitimately refuse after a later edit.
                 // Its operation event reports the actual result; do not show
                 // an optimistic success toast here.
+            }
+            UndoAction::RestoreDeletedFile {
+                rollback_path,
+                original_path,
+            } => {
+                let project = project.clone();
+                let repo_path = undo.repo_path.clone();
+                let worktree_path = worktree_path.clone();
+                let done = done.translated().to_string();
+                cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let relative =
+                                original_path.strip_prefix(&worktree_path).map_err(|_| {
+                                    anyhow::anyhow!("deleted file is outside the worktree")
+                                })?;
+                            crate::file_trash::restore(
+                                &repo_path,
+                                &worktree_path,
+                                relative,
+                                &rollback_path,
+                                &crate::file_trash::cache_root(),
+                            )
+                        })
+                        .await;
+                    cx.update(|cx| {
+                        this.update(cx, |this, cx| match result {
+                            Ok(()) => {
+                                project.update(cx, |proj, cx| {
+                                    proj.refresh(cx).detach();
+                                });
+                                this.show_toast(done, ToastKind::Success, cx);
+                            }
+                            Err(error) => this.show_toast(
+                                t!("file_ops.restore_failed", error = error.to_string()),
+                                ToastKind::Error,
+                                cx,
+                            ),
+                        })
+                        .ok();
+                    });
+                })
+                .detach();
+            }
+            UndoAction::RenameFileBack { from, to } => {
+                let project = project.clone();
+                let repo_path = undo.repo_path.clone();
+                let worktree_path = worktree_path.clone();
+                let done = done.translated().to_string();
+                cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let relative = from.strip_prefix(&worktree_path).map_err(|_| {
+                                anyhow::anyhow!("renamed file is outside the worktree")
+                            })?;
+                            let new_name = to
+                                .file_name()
+                                .ok_or_else(|| anyhow::anyhow!("renamed file has no name"))?
+                                .to_string_lossy()
+                                .into_owned();
+                            rgitui_git::file_ops::rename_worktree_file(
+                                &repo_path,
+                                &worktree_path,
+                                relative,
+                                &new_name,
+                            )
+                            .map(|_| ())
+                            .map_err(|error| anyhow::anyhow!(error))
+                        })
+                        .await;
+                    cx.update(|cx| {
+                        this.update(cx, |this, cx| match result {
+                            Ok(()) => {
+                                project.update(cx, |proj, cx| {
+                                    proj.refresh(cx).detach();
+                                });
+                                this.show_toast(done, ToastKind::Success, cx);
+                            }
+                            Err(error) => this.show_toast(
+                                t!("file_ops.rename_failed", error = error.to_string()),
+                                ToastKind::Error,
+                                cx,
+                            ),
+                        })
+                        .ok();
+                    });
+                })
+                .detach();
             }
         }
     }

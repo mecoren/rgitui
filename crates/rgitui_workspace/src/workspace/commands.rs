@@ -600,6 +600,8 @@ impl Workspace {
             | CommandId::DiffFindNext
             | CommandId::DiffFindPrevious
             | CommandId::DiffFindClose => {}
+            // The sidebar owns these two; the palette holds focus while open.
+            CommandId::FileRename | CommandId::FileDeleteToTrash => {}
             CommandId::Pull => {
                 let local_changes = Self::pull_local_changes_setting(cx);
                 let worktree_path = tab.effective_repo_path(cx);

@@ -223,6 +223,8 @@ The file is reloaded when you save it. Bindings you add win over the defaults. T
 | --- | --- | --- | --- |
 | `s` | `Sidebar && !modal && !TextInput` | `sidebar::ToggleStageRow` | Stage or unstage the selected file. |
 | `x` or `delete` | `Sidebar && !modal && !TextInput` or `Sidebar && !modal` | `sidebar::DiscardRow` | Discard the selected change, or delete the selected branch, tag or stash. |
+| `f2` | `Sidebar && !modal && !TextInput` | `sidebar::FileRename` | Rename the selected working-tree file. |
+| `shift-delete` | `Sidebar && !modal && !TextInput` | `sidebar::FileDeleteToTrash` | Delete the selected working-tree file to the rollback area. |
 | `/` or `secondary-f` | `Sidebar && !modal && !TextInput` or `Sidebar && !modal` | `sidebar::FilterBranches` | Filter the branch list. |
 
 ## BlameView

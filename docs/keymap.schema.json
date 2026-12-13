@@ -693,6 +693,14 @@
           "description": "Discard the selected change, or delete the selected branch, tag or stash. Command id: `discard_row`."
         },
         {
+          "const": "sidebar::FileRename",
+          "description": "Rename the selected working-tree file. Command id: `file_rename`."
+        },
+        {
+          "const": "sidebar::FileDeleteToTrash",
+          "description": "Delete the selected working-tree file to the rollback area. Command id: `file_delete_to_trash`."
+        },
+        {
           "const": "sidebar::FilterBranches",
           "description": "Filter the branch list. Command id: `filter_branches`."
         },
