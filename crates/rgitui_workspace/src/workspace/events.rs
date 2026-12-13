@@ -1464,6 +1464,9 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                     ),
                     None => update.summary.clone(),
                 };
+                // The corner stack is shared by every open repository, so each
+                // report names the one its operation ran in.
+                let project_name = project.read(cx).repo_name().to_string();
 
                 match update.state {
                     GitOperationState::Running => {
@@ -1514,6 +1517,7 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                             .filter(|details| announce && !details.translated().is_empty())
                         {
                             let id = this.push_operation_output(
+                                project_name,
                                 update.summary.clone(),
                                 details.clone(),
                                 false,
@@ -1549,6 +1553,7 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                             // that offers the retry; a toast as well would say
                             // the same thing a third time.
                             this.push_operation_output(
+                                project_name,
                                 update.summary.clone(),
                                 error_output,
                                 true,

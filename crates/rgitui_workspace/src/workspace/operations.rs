@@ -50,6 +50,7 @@ impl Workspace {
     /// id its card and timer are keyed on.
     pub(super) fn push_operation_output(
         &mut self,
+        project_name: String,
         summary: Message,
         output: Message,
         is_error: bool,
@@ -59,6 +60,7 @@ impl Workspace {
         self.operations.next_operation_output_id += 1;
         self.operations.operation_outputs.push(OperationOutput {
             id,
+            project_name,
             summary,
             output,
             is_error,
@@ -162,7 +164,7 @@ impl Workspace {
         };
 
         let id = output.id;
-        let summary = output.summary.translated();
+        let summary = operation_output_title(&output.project_name, &output.summary.translated());
         let full_output = output.output.translated();
         let first_line: SharedString = output_lines(&full_output).next().unwrap_or("").into();
         let opened = FinishedOperation {
@@ -369,6 +371,12 @@ impl Workspace {
     }
 }
 
+/// The corner card's title: the repository the operation ran in, then what it
+/// did. The stack is shared by every open repository, so the name comes first.
+fn operation_output_title(project_name: &str, summary: &str) -> SharedString {
+    format!("{project_name} · {summary}").into()
+}
+
 /// How a retried pull should treat uncommitted changes.
 ///
 /// A pull that ran with autostash is retried with it: the user may have asked
@@ -393,6 +401,14 @@ fn retry_pull_local_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finished_operation_names_its_repository_first() {
+        assert_eq!(
+            operation_output_title("rgitui", "Pushed 'main' to 'origin/main'").as_ref(),
+            "rgitui · Pushed 'main' to 'origin/main'"
+        );
+    }
 
     fn attempt(local_changes: PullLocalChanges) -> Option<PullAttempt> {
         Some(PullAttempt {

@@ -451,6 +451,9 @@ pub(super) struct ActiveOperation {
 pub(super) struct OperationOutput {
     /// Unique within the workspace; keys the card's elements and its timer.
     pub id: u64,
+    /// The repository the operation ran in. The corner stack is shared by every
+    /// tab, so a report names its repository at the front of the title.
+    pub project_name: String,
     /// What the operation did, in the words the toast used to report it.
     pub summary: Message,
     pub output: Message,
