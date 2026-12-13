@@ -813,6 +813,13 @@ mod census {
                     paths.heap_size(census)
                 }
                 UndoAction::RestoreWorktreeFiles { snapshots } => snapshots.heap_size(census),
+                UndoAction::RestoreDeletedFile {
+                    rollback_path,
+                    original_path,
+                } => rollback_path.heap_size(census) + original_path.heap_size(census),
+                UndoAction::RenameFileBack { from, to } => {
+                    from.heap_size(census) + to.heap_size(census)
+                }
             }
         }
     }

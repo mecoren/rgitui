@@ -164,9 +164,12 @@ pub(crate) fn cache_root() -> PathBuf {
 
 /// The key one repository's journal and rollback directory are named by.
 pub(crate) fn repo_key(repo_path: &Path) -> String {
-    let mut key = repo_path.to_string_lossy().into_owned();
+    // Windows paths are case-insensitive, so the same repository must not get
+    // two rollback areas by being opened with different casing.
     #[cfg(windows)]
-    key.make_ascii_lowercase();
+    let key = repo_path.to_string_lossy().to_ascii_lowercase();
+    #[cfg(not(windows))]
+    let key = repo_path.to_string_lossy();
     format!("{:x}", md5::compute(key.as_bytes()))
 }
 
