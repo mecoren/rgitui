@@ -146,7 +146,16 @@ git.error.remote_branch_not_found
 - **键盘操作**：本次只加鼠标右键；键盘 Enter 对远程分支仍是检出，不改动。
 - **性能**：菜单只在打开时生成少量字符串，无新增每帧开销。
 
-## 5. 测试计划
+## 5. 远端删除的撤销
+
+- 确认删除时先用 `resolve_branch_to_oid("<remote>/<branch>")` 记录 tip；列表里拿不到 OID 时不入撤销栈，只执行删除。
+- 新增 `UndoAction::RecreateRemoteBranch { remote, branch, oid_hex }`，撤销时调用新增的 `restore_remote_branch_at`，执行 `git push <remote> <oid>:refs/heads/<branch>`；远端若已有同名分支且不是快进，plain push 会被拒绝，按错误提示，不加强制覆盖。
+- `UndoEntry` 增加自增 `id`；`UndoStack::remove(id)` 用于精确取出某一项，避免卡片按钮误撤销更新的条目。
+- `OperationOutput` 携带 `undo_entry_id`，操作成功时由 `PendingCardUndo` 认领对应引用；卡片标题行渲染「撤销」按钮，点击后移除该条目并执行反向操作。操作失败或取消时删除待认领条目。
+- `GitOperationKind` 增加 `RestoreRemoteBranch` 用于操作记录；仍不进入自动重试分支。
+- 撤销栈沿用现有 60 秒 TTL；卡片自动隐藏后仍可从命令面板 Undo，不新增快捷键。
+
+## 6. 测试计划
 
 - `sidebar.rs` 单测：
   - 远程分支菜单包含“检出 / 新建分支 / 审阅 / 合并 / 拉取 / 更新 / 复制 / 重命名 / 删除”，删除在分隔线之后且为危险项。

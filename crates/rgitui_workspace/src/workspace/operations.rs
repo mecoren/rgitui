@@ -8,7 +8,8 @@ use rgitui_git::{GitOperationKind, GitOperationUpdate, PullAttempt, PullLocalCha
 use rgitui_i18n::{t, Message};
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
 use rgitui_ui::{
-    ButtonSize, ButtonStyle, Icon, IconButton, IconName, IconSize, Label, LabelSize, Tooltip,
+    Button, ButtonSize, ButtonStyle, Icon, IconButton, IconName, IconSize, Label, LabelSize,
+    Tooltip,
 };
 
 use crate::operation_progress_dialog::{
@@ -54,6 +55,7 @@ impl Workspace {
         summary: Message,
         output: Message,
         is_error: bool,
+        undo_entry_id: Option<u64>,
         cx: &mut Context<Self>,
     ) -> u64 {
         let id = self.operations.next_operation_output_id;
@@ -64,6 +66,7 @@ impl Workspace {
             summary,
             output,
             is_error,
+            undo_entry_id,
         });
         if self.operations.operation_outputs.len() > MAX_OPERATION_OUTPUTS {
             let excess = self.operations.operation_outputs.len() - MAX_OPERATION_OUTPUTS;
@@ -103,6 +106,23 @@ impl Workspace {
             .operation_outputs
             .retain(|output| output.id != id);
         cx.notify();
+    }
+
+    /// Take the undo entry waiting for `update`'s operation, if any. Matching
+    /// the operation's kind and names keeps a stale entry from attaching to a
+    /// different operation's card.
+    pub(super) fn take_pending_card_undo(&mut self, update: &GitOperationUpdate) -> Option<u64> {
+        let pending = self.operations.pending_card_undo.as_ref()?;
+        let matches = pending.kind == update.kind
+            && pending.remote_name == update.remote_name
+            && pending.branch_name == update.branch_name;
+        if !matches {
+            return None;
+        }
+        self.operations
+            .pending_card_undo
+            .take()
+            .map(|pending| pending.entry_id)
     }
 
     /// The stack of finished operations in the window's top-right corner,
@@ -172,6 +192,7 @@ impl Workspace {
             output: output.output.clone(),
             is_error: output.is_error,
         };
+        let undo_entry_id = output.undo_entry_id;
 
         // A success hides itself when the bar runs out; an error stays until
         // dismissed, so it gets no bar. The bar is inset rather than laid along
@@ -229,6 +250,24 @@ impl Workspace {
                     .gap(px(6.))
                     .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
                     .child(div().flex_1().min_w_0().child(Label::new(summary).body()))
+                    .when_some(undo_entry_id, |row, entry_id| {
+                        row.child(
+                            Button::new(
+                                ElementId::NamedInteger("operation-output-undo".into(), id),
+                                t!("workspace.undo.action"),
+                            )
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Transparent)
+                            .color(Color::Accent)
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.dismiss_operation_output(id, cx);
+                                    this.undo_entry(entry_id, cx);
+                                },
+                            )),
+                        )
+                    })
                     .child(
                         Icon::new(IconName::Maximize)
                             .size(IconSize::XSmall)

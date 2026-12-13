@@ -8,7 +8,7 @@ use crate::{
 };
 
 use super::focus::{DrawnPanels, OverlayFocus};
-use super::{ActiveOperation, OperationOutput};
+use super::{ActiveOperation, OperationOutput, PendingCardUndo};
 
 /// Which of the panels around the diff are hidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -154,6 +154,9 @@ pub(crate) struct OperationState {
     /// The id the next finished operation's report gets. Ids key each card's
     /// elements and its auto-hide timer.
     pub next_operation_output_id: u64,
+    /// An undo entry waiting for its operation to finish, so the operation's
+    /// card can offer an Undo button.
+    pub pending_card_undo: Option<PendingCardUndo>,
     /// The panel the in-flight AI generation writes to. The generator refuses
     /// to start a second generation while one is running, so one slot is all
     /// there can ever be.

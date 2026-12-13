@@ -31,8 +31,8 @@ use crate::{
 };
 
 use super::{
-    ActiveOperation, AiGenerationTarget, BottomPanelMode, UndoAction, ViewCacheKey, ViewCaches,
-    Workspace,
+    ActiveOperation, AiGenerationTarget, BottomPanelMode, PendingCardUndo, UndoAction,
+    ViewCacheKey, ViewCaches, Workspace,
 };
 
 pub(super) fn build_worktree_graph_infos(
@@ -915,11 +915,46 @@ pub(super) fn subscribe_confirm_dialog(
                         ConfirmAction::RemoteBranchDelete { remote, branch } => {
                             let remote = remote.clone();
                             let branch = branch.clone();
+                            let full_name = format!("{remote}/{branch}");
+                            // Captured before the delete: the remote-tracking
+                            // ref is gone once the push lands.
+                            let tip_oid = project
+                                .read(cx)
+                                .resolve_branch_to_oid(&full_name)
+                                .ok()
+                                .map(|oid| oid.to_string());
                             let worktree_path = this.effective_worktree_path(cx);
                             project.update(cx, |proj, cx| {
                                 proj.delete_remote_branch_at(&remote, &branch, &worktree_path, cx)
                                     .detach();
                             });
+                            if let Some(oid_hex) = tip_oid {
+                                let pending_remote = remote.clone();
+                                let pending_branch = branch.clone();
+                                let entry_id = this.push_undo_tracked(
+                                    msg!(
+                                        "workspace.undo.label.delete_remote_branch",
+                                        branch = &full_name
+                                    ),
+                                    UndoAction::RecreateRemoteBranch {
+                                        remote,
+                                        branch,
+                                        oid_hex,
+                                    },
+                                    cx,
+                                );
+                                if let Some(entry_id) = entry_id {
+                                    // The finished operation's card offers this
+                                    // entry, so the user does not have to find
+                                    // Undo in the command palette.
+                                    this.operations.pending_card_undo = Some(PendingCardUndo {
+                                        kind: GitOperationKind::DeleteRemoteBranch,
+                                        remote_name: Some(pending_remote),
+                                        branch_name: Some(pending_branch),
+                                        entry_id,
+                                    });
+                                }
+                            }
                         }
                         ConfirmAction::RemoteBranchRename {
                             remote,
@@ -1563,6 +1598,7 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                         // The card in the corner reports the outcome and its
                         // output; a toast would say the same thing a second
                         // time, at the other end of the window.
+                        let card_undo = this.take_pending_card_undo(update);
                         let reported = if let Some(details) = update
                             .details
                             .as_ref()
@@ -1573,6 +1609,7 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                                 update.summary.clone(),
                                 details.clone(),
                                 false,
+                                card_undo,
                                 cx,
                             );
                             this.schedule_operation_output_auto_hide(id, cx);
@@ -1597,6 +1634,11 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                             this.operations.active_git_operation = None;
                         }
                         this.operations.last_failed_git_operation = Some(update.clone());
+                        // The operation did not happen, so the reversal it
+                        // would have offered must not stay in the stack.
+                        if let Some(entry_id) = this.take_pending_card_undo(update) {
+                            this.undo_stack.remove(entry_id);
+                        }
                         if announce {
                             this.set_status_message(failure.clone(), cx);
                             let error_output =
@@ -1609,6 +1651,7 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                                 update.summary.clone(),
                                 error_output,
                                 true,
+                                None,
                                 cx,
                             );
                         }
@@ -1628,6 +1671,10 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                             this.operations.active_git_operation = None;
                         }
                         this.set_status_message(update.summary.clone(), cx);
+                        // Cancelled, so there is nothing to reverse.
+                        if let Some(entry_id) = this.take_pending_card_undo(update) {
+                            this.undo_stack.remove(entry_id);
+                        }
                         if announce {
                             this.show_toast(update.summary.translated(), ToastKind::Info, cx);
                         }

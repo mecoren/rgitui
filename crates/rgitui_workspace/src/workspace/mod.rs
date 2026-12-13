@@ -25,7 +25,7 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{div, Bounds, Context, Entity, EventEmitter, Render, Window, WindowHandle};
 use rgitui_ai::AiGenerator;
-use rgitui_git::{GitOperationUpdate, GitProject};
+use rgitui_git::{GitOperationKind, GitOperationUpdate, GitProject};
 use rgitui_i18n::Message;
 
 use crate::{ToastKind, ToastLayer};
@@ -458,6 +458,18 @@ pub(super) struct OperationOutput {
     pub summary: Message,
     pub output: Message,
     pub is_error: bool,
+    /// An undo stack entry this operation pushed, offered as a button on the
+    /// card so the user does not have to open the command palette.
+    pub undo_entry_id: Option<u64>,
+}
+
+/// An undo entry waiting for the operation it belongs to to finish, so that
+/// operation's card can offer it.
+pub(super) struct PendingCardUndo {
+    pub kind: GitOperationKind,
+    pub remote_name: Option<String>,
+    pub branch_name: Option<String>,
+    pub entry_id: u64,
 }
 
 /// How long a successful operation's corner card stays before it hides
@@ -668,6 +680,7 @@ impl Workspace {
                 operation_progress,
             },
             operations: OperationState {
+                pending_card_undo: None,
                 active_git_operation: None,
                 last_failed_git_operation: None,
                 auth_retry: None,

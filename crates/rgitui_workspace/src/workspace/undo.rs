@@ -19,6 +19,9 @@ const UNDO_EXPIRY_SECS: u64 = 60;
 /// An undoable operation with the data needed to reverse it.
 #[derive(Debug, Clone)]
 pub struct UndoEntry {
+    /// Unique within the stack; lets a finished operation's card offer the
+    /// same reversal after it has been pushed.
+    pub id: u64,
     /// What the action did, translated when a toast shows it.
     pub label: Message,
     pub action: UndoAction,
@@ -39,6 +42,12 @@ pub enum UndoAction {
     PopStash(usize),
     /// Undo branch delete: recreate the branch at the given OID.
     RecreateBranch { name: String, oid_hex: String },
+    /// Undo remote branch delete: publish the branch again at the given OID.
+    RecreateRemoteBranch {
+        remote: String,
+        branch: String,
+        oid_hex: String,
+    },
     /// Undo tag delete: recreate the tag at the given OID.
     RecreateTag { name: String, oid_hex: String },
     /// Undo reset: hard-reset back to the previous HEAD OID.
@@ -68,6 +77,7 @@ impl UndoEntry {
         worktree_path: PathBuf,
     ) -> Self {
         Self {
+            id: 0,
             label,
             action,
             created_at: Instant::now(),
@@ -83,6 +93,7 @@ impl UndoEntry {
     #[cfg(test)]
     pub(crate) fn expired_entry(label: &str, action: UndoAction) -> Self {
         UndoEntry {
+            id: 0,
             label: Message::verbatim(label.to_string()),
             action,
             // subtract enough time to make it expired
@@ -103,6 +114,7 @@ impl UndoEntry {
 #[derive(Debug, Default)]
 pub struct UndoStack {
     entries: Vec<UndoEntry>,
+    next_id: u64,
 }
 
 impl UndoStack {
@@ -110,12 +122,17 @@ impl UndoStack {
         Self::default()
     }
 
-    /// Push an entry, capping at `MAX_UNDO_HISTORY`.
-    pub fn push(&mut self, entry: UndoEntry) {
+    /// Push an entry, capping at `MAX_UNDO_HISTORY`, and return the id it was
+    /// given.
+    pub fn push(&mut self, mut entry: UndoEntry) -> u64 {
+        entry.id = self.next_id;
+        self.next_id += 1;
+        let id = entry.id;
         self.entries.push(entry);
         if self.entries.len() > MAX_UNDO_HISTORY {
             self.entries.remove(0);
         }
+        id
     }
 
     /// Pop the most-recent non-expired entry (purges expired ones first).
@@ -123,6 +140,15 @@ impl UndoStack {
     pub fn pop(&mut self) -> Option<UndoEntry> {
         self.purge_expired();
         self.entries.pop()
+    }
+
+    /// Take the entry with `id`, wherever it sits in the stack. A card that
+    /// offers its own operation's undo uses this, so a newer entry pushed in
+    /// the meantime is not undone by mistake.
+    pub fn remove(&mut self, id: u64) -> Option<UndoEntry> {
+        self.purge_expired();
+        let index = self.entries.iter().position(|entry| entry.id == id)?;
+        Some(self.entries.remove(index))
     }
 
     /// Number of non-expired entries remaining.
@@ -154,6 +180,20 @@ impl Workspace {
         self.push_undo_for_paths(label, action, repo_path, worktree_path, cx);
     }
 
+    /// Like [`Self::push_undo`], but returns the entry's id so the finished
+    /// operation's card can offer the same reversal.
+    pub(super) fn push_undo_tracked(
+        &mut self,
+        label: Message,
+        action: UndoAction,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let tab = self.tabs.get(self.active_tab)?;
+        let repo_path = tab.project.read(cx).repo_path().to_path_buf();
+        let worktree_path = self.effective_worktree_path(cx);
+        Some(self.push_undo_for_paths(label, action, repo_path, worktree_path, cx))
+    }
+
     /// Push an undo entry stamped with paths captured by the operation itself.
     /// Asynchronous completions must use this instead of consulting the active
     /// tab, which may have changed while the filesystem work was running.
@@ -164,8 +204,8 @@ impl Workspace {
         repo_path: PathBuf,
         worktree_path: PathBuf,
         cx: &mut Context<Self>,
-    ) {
-        self.undo_stack.push(UndoEntry::for_paths(
+    ) -> u64 {
+        let id = self.undo_stack.push(UndoEntry::for_paths(
             label,
             action,
             repo_path,
@@ -173,6 +213,7 @@ impl Workspace {
         ));
         self.schedule_undo_expiry(cx);
         cx.notify();
+        id
     }
 
     /// Get the number of available undo entries.
@@ -186,7 +227,20 @@ impl Workspace {
             self.show_toast(t!("workspace.undo.nothing"), ToastKind::Info, cx);
             return;
         };
+        self.apply_undo(undo, cx);
+    }
 
+    /// Undo a specific entry, e.g. from the Undo button on the operation card
+    /// that reported it.
+    pub(super) fn undo_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(undo) = self.undo_stack.remove(id) else {
+            self.show_toast(t!("workspace.undo.nothing"), ToastKind::Info, cx);
+            return;
+        };
+        self.apply_undo(undo, cx);
+    }
+
+    fn apply_undo(&mut self, undo: UndoEntry, cx: &mut Context<Self>) {
         // Route the reversal to the tab whose repository the action was performed
         // on — NOT whichever tab is active now. Undoing against a different repo
         // (recreating a branch, resetting to a foreign OID, (un)staging paths) is
@@ -230,6 +284,21 @@ impl Workspace {
                     proj.create_branch_at(&name, Some(&oid_hex), cx).detach();
                 });
                 self.show_toast(done.translated(), ToastKind::Success, cx);
+            }
+            UndoAction::RecreateRemoteBranch {
+                remote,
+                branch,
+                oid_hex,
+            } => {
+                if let Ok(oid) = git2::Oid::from_str(&oid_hex) {
+                    project.update(cx, |proj, cx| {
+                        proj.restore_remote_branch_at(&remote, &branch, oid, &worktree_path, cx)
+                            .detach();
+                    });
+                    self.show_toast(done.translated(), ToastKind::Success, cx);
+                } else {
+                    self.show_toast(t!("workspace.undo.invalid_oid"), ToastKind::Error, cx);
+                }
             }
             UndoAction::RecreateTag { name, oid_hex } => {
                 if let Ok(oid) = git2::Oid::from_str(&oid_hex) {
@@ -335,6 +404,7 @@ mod tests {
 
     fn make_entry(label: &str) -> UndoEntry {
         UndoEntry {
+            id: 0,
             label: Message::verbatim(label.to_string()),
             action: UndoAction::StageFiles {
                 paths: vec!["a.rs".to_string()],
@@ -361,6 +431,29 @@ mod tests {
         let next = stack.pop().unwrap();
         assert_eq!(next.label.english(), "first");
         assert!(stack.pop().is_none());
+    }
+
+    #[test]
+    fn entries_get_distinct_ids_and_can_be_removed_by_id() {
+        let mut stack = UndoStack::new();
+        let first = stack.push(make_entry("first"));
+        let second = stack.push(make_entry("second"));
+        assert_ne!(first, second);
+
+        let removed = stack.remove(first).expect("the older entry");
+        assert_eq!(removed.label.english(), "first");
+        assert_eq!(stack.count(), 1);
+        assert!(stack.remove(first).is_none());
+
+        // Removing one entry leaves a plain undo pointing at the other.
+        assert_eq!(stack.pop().unwrap().label.english(), "second");
+    }
+
+    #[test]
+    fn removing_an_expired_entry_reports_nothing() {
+        let mut stack = UndoStack::new();
+        let id = stack.push(UndoEntry::expired_entry("old", UndoAction::PopStash(0)));
+        assert!(stack.remove(id).is_none());
     }
 
     #[test]
@@ -477,6 +570,11 @@ mod tests {
                 name: "feat".into(),
                 oid_hex: "abc123".into(),
             },
+            UndoAction::RecreateRemoteBranch {
+                remote: "origin".into(),
+                branch: "feat".into(),
+                oid_hex: "abc123".into(),
+            },
             UndoAction::RecreateTag {
                 name: "v1.0".into(),
                 oid_hex: "def456".into(),
@@ -502,6 +600,7 @@ mod tests {
         let mut stack = UndoStack::new();
         for (i, action) in actions.into_iter().enumerate() {
             stack.push(UndoEntry {
+                id: 0,
                 label: Message::verbatim(format!("op-{i}")),
                 action,
                 created_at: Instant::now(),
@@ -523,6 +622,7 @@ mod tests {
     fn an_apply_undo_entry_carries_the_bytes_it_will_restore() {
         let mut stack = UndoStack::new();
         stack.push(UndoEntry {
+            id: 0,
             label: Message::verbatim("Applied hunk 1 of src/main.rs from a1b2c3d"),
             action: UndoAction::RestoreWorktreeFiles {
                 snapshots: vec![
@@ -604,6 +704,13 @@ mod census {
                 UndoAction::RecreateBranch { name, oid_hex }
                 | UndoAction::RecreateTag { name, oid_hex } => {
                     name.heap_size(census) + oid_hex.heap_size(census)
+                }
+                UndoAction::RecreateRemoteBranch {
+                    remote,
+                    branch,
+                    oid_hex,
+                } => {
+                    remote.heap_size(census) + branch.heap_size(census) + oid_hex.heap_size(census)
                 }
                 UndoAction::UnstageFiles { paths } | UndoAction::StageFiles { paths } => {
                     paths.heap_size(census)

@@ -973,6 +973,117 @@ impl GitProject {
         })
     }
 
+    /// Publish `branch_name` on `remote_name` again at `oid`, undoing a delete.
+    pub fn restore_remote_branch_at(
+        &mut self,
+        remote_name: &str,
+        branch_name: &str,
+        oid: git2::Oid,
+        worktree_path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        log::info!(
+            "restore_remote_branch: remote={} branch={} oid={} worktree={}",
+            remote_name,
+            branch_name,
+            oid,
+            worktree_path.display()
+        );
+        let remote_name = remote_name.to_string();
+        let branch_name = branch_name.to_string();
+        let task_remote_name = remote_name.clone();
+        let task_branch_name = branch_name.clone();
+        let task_worktree_path = worktree_path.to_path_buf();
+        let refresh = self.operation_refresh(worktree_path);
+        let progress = NetworkProgress::new();
+        let task_progress = progress.clone();
+        let operation_id = self.begin_network_operation(
+            GitOperationKind::RestoreRemoteBranch,
+            msg!(
+                "git.restore_remote_branch.running",
+                remote = &remote_name,
+                branch = &branch_name
+            ),
+            Some(remote_name.clone()),
+            Some(branch_name.clone()),
+            worktree_path,
+            progress,
+            cx,
+        );
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result: anyhow::Result<(Option<String>, RefreshData)> = cx
+                .background_executor()
+                .spawn(async move {
+                    let details = publish_remote_branch(
+                        &task_worktree_path,
+                        &task_remote_name,
+                        &task_branch_name,
+                        oid,
+                        &task_progress,
+                    )?;
+                    // git creates the tracking ref itself when its fetch
+                    // refspec covers the branch; make sure of it anyway so the
+                    // sidebar shows the restored branch at once.
+                    if let Ok(repo) = Repository::open(&task_worktree_path) {
+                        let _ = repo.reference(
+                            &format!("refs/remotes/{task_remote_name}/{task_branch_name}"),
+                            oid,
+                            true,
+                            "restore remote branch",
+                        );
+                    }
+                    let data = refresh.gather()?;
+                    anyhow::Ok((details, data))
+                })
+                .await;
+
+            cx.update(|cx| {
+                this.update(cx, |this, cx| {
+                    match result {
+                        Ok((details, data)) => {
+                            this.apply_operation_refresh(data, cx);
+                            this.complete_op(
+                                operation_id,
+                                GitOperationKind::RestoreRemoteBranch,
+                                msg!(
+                                    "git.restore_remote_branch.done",
+                                    remote = &remote_name,
+                                    branch = &branch_name
+                                ),
+                                (
+                                    details
+                                        .map(Message::verbatim)
+                                        .or(Some(msg!("git.restore_remote_branch.detail"))),
+                                    Some(remote_name.clone()),
+                                    Some(branch_name.clone()),
+                                ),
+                                cx,
+                            );
+                            cx.emit(GitProjectEvent::RefsChanged);
+                        }
+                        Err(e) => {
+                            log::error!("Restore remote branch failed: {}", e);
+                            this.fail_op_with_error(
+                                operation_id,
+                                GitOperationKind::RestoreRemoteBranch,
+                                msg!(
+                                    "git.restore_remote_branch.failed",
+                                    remote = &remote_name,
+                                    branch = &branch_name
+                                ),
+                                &e,
+                                (Some(remote_name.clone()), Some(branch_name.clone()), false),
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                    Ok(())
+                })
+            })?
+        })
+    }
+
     /// Rename `old_branch` to `new_branch` on `remote_name`: publish the new
     /// name at the old tip, then delete the old name.
     pub fn rename_remote_branch_at(
@@ -1524,5 +1635,33 @@ mod tests {
         );
         assert!(git(&remote, &["branch", "--list", "main"]).contains("main"));
         assert!(git(&remote, &["branch", "--list", "renamed-main"]).contains("renamed-main"));
+    }
+
+    #[test]
+    fn publishing_a_deleted_branch_brings_it_back_at_the_same_tip() {
+        let (remote, checkout) = remote_and_checkout(false);
+        push_remote_branch(&checkout, "feature");
+        let progress = NetworkProgress::new();
+        let oid = Repository::open(checkout.path())
+            .unwrap()
+            .find_reference("refs/remotes/origin/feature")
+            .unwrap()
+            .target()
+            .unwrap();
+
+        delete_remote_branch(checkout.path(), "origin", "feature", &progress).unwrap();
+        publish_remote_branch(checkout.path(), "origin", "feature", oid, &progress).unwrap();
+
+        assert_eq!(
+            git(&remote, &["rev-parse", "refs/heads/feature"]),
+            oid.to_string()
+        );
+        let repo = Repository::open(checkout.path()).unwrap();
+        assert_eq!(
+            repo.find_reference("refs/remotes/origin/feature")
+                .unwrap()
+                .target(),
+            Some(oid)
+        );
     }
 }

@@ -700,6 +700,8 @@ pub enum GitOperationKind {
     /// Renaming a branch on a remote: publishing the new name, then deleting
     /// the old one.
     RenameRemoteBranch,
+    /// Publishing a deleted remote branch again, as the undo of a delete.
+    RestoreRemoteBranch,
     /// Rewriting an existing remote's fetch or push URL.
     EditRemote,
     Commit,
@@ -757,6 +759,7 @@ impl GitOperationKind {
             GitOperationKind::RemoveRemote => msg!("git.operation.remove_remote"),
             GitOperationKind::DeleteRemoteBranch => msg!("git.operation.delete_remote_branch"),
             GitOperationKind::RenameRemoteBranch => msg!("git.operation.rename_remote_branch"),
+            GitOperationKind::RestoreRemoteBranch => msg!("git.operation.restore_remote_branch"),
             GitOperationKind::EditRemote => msg!("git.operation.edit_remote"),
             GitOperationKind::Commit => msg!("git.operation.commit"),
             GitOperationKind::Stage => msg!("git.operation.stage"),
@@ -1106,6 +1109,10 @@ mod tests {
         assert_eq!(
             GitOperationKind::RenameRemoteBranch.name().english(),
             "Rename remote branch"
+        );
+        assert_eq!(
+            GitOperationKind::RestoreRemoteBranch.name().english(),
+            "Restore remote branch"
         );
         assert_eq!(GitOperationKind::Commit.name().english(), "Commit");
         assert_eq!(GitOperationKind::Stage.name().english(), "Stage");
