@@ -104,6 +104,67 @@ pub(crate) fn text_runs(
     runs
 }
 
+/// `syntax` with `find` ranges laid over it: every span is split at the match
+/// boundaries, and the pieces a match covers keep the syntax colour while
+/// taking the match background. Ranges in gaps between syntax spans are added
+/// as spans of their own, so a match in unstyled text is still drawn.
+pub(crate) fn overlay_highlights(
+    syntax: impl IntoIterator<Item = (std::ops::Range<usize>, HighlightStyle)>,
+    find: &[(std::ops::Range<usize>, HighlightStyle)],
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let syntax: Vec<_> = syntax.into_iter().collect();
+    if find.is_empty() {
+        return syntax;
+    }
+    let mut out = Vec::with_capacity(syntax.len() + find.len() * 2);
+    for (range, style) in &syntax {
+        let mut cursor = range.start;
+        for (find_range, find_style) in find {
+            if find_range.end <= cursor || find_range.start >= range.end {
+                continue;
+            }
+            let start = find_range.start.max(range.start);
+            let end = find_range.end.min(range.end);
+            if cursor < start {
+                out.push((cursor..start, *style));
+            }
+            let mut merged = *style;
+            if find_style.background_color.is_some() {
+                merged.background_color = find_style.background_color;
+            }
+            if find_style.color.is_some() {
+                merged.color = find_style.color;
+            }
+            out.push((start..end, merged));
+            cursor = end;
+        }
+        if cursor < range.end {
+            out.push((cursor..range.end, *style));
+        }
+    }
+    // Matches that fall partly or wholly outside the syntax spans.
+    for (find_range, find_style) in find {
+        let mut cursor = find_range.start;
+        for (range, _) in &syntax {
+            if range.end <= cursor {
+                continue;
+            }
+            if range.start >= find_range.end {
+                break;
+            }
+            if range.start > cursor {
+                out.push((cursor..range.start.min(find_range.end), *find_style));
+            }
+            cursor = cursor.max(range.end.min(find_range.end));
+        }
+        if cursor < find_range.end {
+            out.push((cursor..find_range.end, *find_style));
+        }
+    }
+    out.sort_by_key(|(range, _)| range.start);
+    out
+}
+
 /// The colours rows are drawn in, read from the theme once per frame.
 #[derive(Clone, Copy)]
 pub(crate) struct RowColors {
@@ -221,6 +282,7 @@ impl DiffViewer {
                 .unwrap_or(0) as usize,
         );
         let code_font = cx.typography().code_font().clone();
+        let find = self.find_overlay(cx);
         let shared_scroll = (self.row_set() == RowSet::Split && !wrap).then(|| SharedScroll {
             handle: self.split_scroll.clone(),
             content_width: self.split_content_width(&code_font, code_font_size, window),
@@ -242,6 +304,7 @@ impl DiffViewer {
             hunk_operations_blocked: self.content_options.ignores_whitespace(),
             hunk_action_colors,
             colors: row_colors,
+            find,
             row_height,
             number_width,
             wrap,
@@ -385,6 +448,8 @@ pub(crate) struct RowPainter {
     pub hunk_operations_blocked: bool,
     pub hunk_action_colors: HunkActionColors,
     pub colors: RowColors,
+    /// The find bar's matches, when it is open.
+    pub find: Option<crate::find::FindOverlay>,
     pub row_height: f32,
     pub number_width: f32,
     pub wrap: bool,
@@ -500,6 +565,7 @@ impl RowPainter {
     /// it.
     pub(crate) fn code_runs(
         &self,
+        key: TextKey,
         line: &StyledLine,
         palette: &[HighlightStyle],
         color: Hsla,
@@ -518,7 +584,19 @@ impl RowPainter {
         if text.is_empty() {
             return Vec::new();
         }
-        text_runs(text.len(), &style, line.spans.runs(palette))
+        let syntax = line.spans.runs(palette);
+        let highlights = match &self.find {
+            Some(find) => {
+                let find = find.highlights(key);
+                if find.is_empty() {
+                    syntax.collect()
+                } else {
+                    overlay_highlights(syntax, &find)
+                }
+            }
+            None => syntax.collect(),
+        };
+        text_runs(text.len(), &style, highlights)
     }
 
     /// The text of a line, selectable as the run `key`. The selection is
@@ -536,8 +614,8 @@ impl RowPainter {
         // not the runs — for the font size, white space and line height, so
         // the column around this sets the code size and the wrapper below
         // the rest.
-        let styled =
-            StyledText::new(drawn.clone()).with_runs(self.code_runs(line, palette, color, window));
+        let styled = StyledText::new(drawn.clone())
+            .with_runs(self.code_runs(key, line, palette, color, window));
         let text = SelectableText::styled(
             key,
             self.selection.clone(),
@@ -1361,5 +1439,62 @@ impl RowPainter {
                 ))
             });
         self.gutter(header_row, row).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(color: Option<Hsla>, background: Option<Hsla>) -> HighlightStyle {
+        HighlightStyle {
+            color,
+            background_color: background,
+            ..Default::default()
+        }
+    }
+
+    fn ranges(spans: &[(std::ops::Range<usize>, HighlightStyle)]) -> Vec<std::ops::Range<usize>> {
+        spans.iter().map(|(range, _)| range.clone()).collect()
+    }
+
+    #[test]
+    fn overlay_splits_syntax_span_at_match_boundaries() {
+        let base = style(Some(gpui::hsla(0.1, 1.0, 0.5, 1.0)), None);
+        let hit = style(None, Some(gpui::hsla(0.2, 1.0, 0.5, 0.5)));
+        let out = overlay_highlights(vec![(0..10, base)], &[(3..6, hit)]);
+        assert_eq!(ranges(&out), vec![0..3, 3..6, 6..10]);
+        assert_eq!(out[1].1.background_color, hit.background_color);
+        assert_eq!(out[1].1.color, base.color);
+        assert_eq!(out[0].1.background_color, None);
+    }
+
+    #[test]
+    fn overlay_adds_match_in_an_unstyled_gap() {
+        let base = style(Some(gpui::hsla(0.1, 1.0, 0.5, 1.0)), None);
+        let hit = style(None, Some(gpui::hsla(0.2, 1.0, 0.5, 0.5)));
+        let out = overlay_highlights(vec![(5..8, base)], &[(0..2, hit)]);
+        assert_eq!(ranges(&out), vec![0..2, 5..8]);
+        assert_eq!(out[0].1.background_color, hit.background_color);
+    }
+
+    #[test]
+    fn overlay_handles_a_match_spanning_styled_and_unstyled_text() {
+        let base = style(Some(gpui::hsla(0.1, 1.0, 0.5, 1.0)), None);
+        let hit = style(None, Some(gpui::hsla(0.2, 1.0, 0.5, 0.5)));
+        let out = overlay_highlights(vec![(2..5, base)], &[(0..4, hit)]);
+        assert_eq!(ranges(&out), vec![0..2, 2..4, 4..5]);
+        assert_eq!(out[1].1.background_color, hit.background_color);
+        assert_eq!(out[1].1.color, base.color);
+    }
+
+    #[test]
+    fn overlay_with_no_syntax_keeps_the_match() {
+        let hit = style(None, Some(gpui::hsla(0.2, 1.0, 0.5, 0.5)));
+        let out = overlay_highlights(
+            Vec::<(std::ops::Range<usize>, HighlightStyle)>::new(),
+            &[(0..2, hit)],
+        );
+        assert_eq!(ranges(&out), vec![0..2]);
     }
 }

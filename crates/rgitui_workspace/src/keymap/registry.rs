@@ -365,6 +365,14 @@ commands! {
         SelectAllDiffLines "secondary-a" [hidden];
         /// Clear the diff's text selection, then its selected rows.
         DiffClearSelection "escape" [hidden];
+        /// Find text in the diff.
+        DiffFind "secondary-f" [hidden];
+        /// Jump to the next find match.
+        DiffFindNext ["enter" in "DiffViewer && FindOpen && !modal"] [hidden];
+        /// Jump to the previous find match.
+        DiffFindPrevious ["shift-enter" in "DiffViewer && FindOpen && !modal"] [hidden];
+        /// Close the diff's find bar.
+        DiffFindClose ["escape" in "DiffViewer && FindOpen && !modal"] [hidden];
         /// Extend the diff's text selection one character to the left.
         DiffExtendSelectionLeft "shift-left" [hidden];
         /// Extend the diff's text selection one character to the right.
@@ -577,6 +585,12 @@ pub const CONTEXT_TREE: &[KeyContextNode] = &[
         parent: Some("Workspace"),
         modal: false,
         label: "the diff viewer",
+    },
+    KeyContextNode {
+        context: "FindOpen",
+        parent: Some("DiffViewer"),
+        modal: false,
+        label: "the diff viewer's find bar",
     },
     KeyContextNode {
         context: "BlameView List",

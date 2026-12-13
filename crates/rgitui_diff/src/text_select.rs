@@ -39,7 +39,7 @@ pub(crate) enum SourceRows {
 }
 
 impl SourceRows {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             SourceRows::Unified(rows) => rows.len(),
             SourceRows::Split(rows) => rows.len(),
@@ -49,7 +49,7 @@ impl SourceRows {
     }
 
     /// The line row `row` draws in `scope`, when it draws a line of its own.
-    fn drawn(&self, scope: u64, row: usize) -> Option<&StyledLine> {
+    pub(crate) fn drawn(&self, scope: u64, row: usize) -> Option<&StyledLine> {
         match self {
             SourceRows::Unified(rows) => match (scope, rows.get(row)?) {
                 (UNIFIED_SCOPE, DisplayRow::Line { styled, .. }) => Some(styled),
@@ -291,7 +291,7 @@ pub enum CopyKind {
 
 impl DiffViewer {
     /// The rows the selection is drawn from, for the presentation on screen.
-    fn source_rows(&self) -> Option<SourceRows> {
+    pub(crate) fn source_rows(&self) -> Option<SourceRows> {
         Some(match self.row_set() {
             RowSet::Unified => SourceRows::Unified(Arc::clone(&self.display_rows)),
             RowSet::Split => SourceRows::Split(Arc::clone(&self.sbs_rows)),

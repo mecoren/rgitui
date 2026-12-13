@@ -2,6 +2,7 @@ mod content;
 mod copy;
 mod expand;
 mod file_view;
+mod find;
 #[cfg(feature = "perf")]
 mod heap_size;
 mod highlight;
@@ -40,7 +41,7 @@ use similar::{capture_diff_slices, Algorithm};
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, EventEmitter,
+    div, px, AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
     FocusHandle, FontStyle, FontWeight, HighlightStyle, ListAlignment, ListState, MouseButton,
     MouseDownEvent, MouseUpEvent, Render, ScrollStrategy, SharedString, UniformListScrollHandle,
     WeakEntity, Window,
@@ -54,7 +55,8 @@ use rgitui_settings::{DiffContentOptions, SettingsState, WordDiff};
 use rgitui_theme::{rems_from_px, ActiveTheme, Color, StyledExt, ThemeState};
 use rgitui_ui::{
     Button, ButtonSize, ButtonStyle, DiffStat, EmptyState, EstimatedListScroll, Icon, IconButton,
-    IconName, IconSize, Label, LabelSize, Scrollbar, Spinner, TextSelection,
+    IconName, IconSize, Label, LabelSize, Scrollbar, Spinner, TextInput, TextInputEvent,
+    TextSelection,
 };
 use syntect::highlighting::{
     FontStyle as SyntectFontStyle, HighlightIterator, HighlightState, Highlighter,
@@ -956,6 +958,9 @@ pub struct DiffViewer {
     /// The characters selected in the code, apart from the rows selected in
     /// the gutter: starting either clears the other.
     text_selection: TextSelection,
+    /// The find bar's state, and the input it owns.
+    find: find::FindState,
+    find_input: Entity<TextInput>,
     /// Where the context menu was opened, while it is open.
     context_menu: Option<gpui::Point<gpui::Pixels>>,
     /// The horizontal scroll both sides of the side-by-side view share when
@@ -1414,9 +1419,30 @@ impl DiffViewer {
         // its text from one of them.
         let text_selection = TextSelection::new(focus_handle.clone());
         text_selection.confine_to_scope(true);
+        let find_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx);
+            input.set_placeholder_message(rgitui_i18n::key!("diff.find.placeholder"));
+            input
+        });
+        cx.subscribe(
+            &find_input,
+            |this: &mut Self, _, event: &TextInputEvent, cx| match event {
+                TextInputEvent::Changed(query) => {
+                    this.find.query = query.clone();
+                    this.find.dirty = true;
+                    this.find_recompute();
+                    cx.notify();
+                }
+                TextInputEvent::Submit => this.find_next(cx),
+                TextInputEvent::Blurred => {}
+            },
+        )
+        .detach();
 
         Self {
             text_selection,
+            find: find::FindState::default(),
+            find_input,
             context_menu: None,
             split_scroll: gpui::ScrollHandle::new(),
             diff: None,
@@ -1502,6 +1528,215 @@ impl DiffViewer {
             generation: 0,
             preparation_generation: 0,
         }
+    }
+
+    /// Recompute the find matches from the rows on screen.
+    fn find_recompute(&mut self) {
+        let row_set = self.row_set();
+        let Some(rows) = self.source_rows() else {
+            self.find.adopt(Vec::new());
+            self.find.row_set = Some(row_set);
+            return;
+        };
+        let matches = find::search_rows(
+            &rows,
+            find::scopes_for(row_set),
+            &self.find.query,
+            self.find.case_sensitive,
+        );
+        self.find.adopt(matches);
+        self.find.row_set = Some(row_set);
+    }
+
+    /// Show the find bar and focus its input. Views without text rows keep
+    /// the bar closed.
+    pub fn open_find(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if find::scopes_for(self.row_set()).is_empty() {
+            return;
+        }
+        self.find.open = true;
+        self.find.dirty = true;
+        self.find.pending_focus = true;
+        self.find_recompute();
+        cx.notify();
+    }
+
+    /// Hide the find bar and clear its highlights.
+    pub fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.find.open = false;
+        self.find.pending_focus = false;
+        self.find.query.clear();
+        self.find.matches.clear();
+        self.find.current = None;
+        self.find.dirty = false;
+        self.find_input
+            .update(cx, |input, cx| input.set_text("", cx));
+        cx.notify();
+    }
+
+    /// Open the find bar when closed, close it when open.
+    pub fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.open {
+            self.close_find(cx);
+        } else {
+            self.open_find(window, cx);
+        }
+    }
+
+    /// Step to the next match and reveal it.
+    pub fn find_next(&mut self, cx: &mut Context<Self>) {
+        if !self.find.open {
+            return;
+        }
+        if self.find.dirty {
+            self.find_recompute();
+        }
+        self.find.next();
+        self.find_reveal_current(cx);
+        cx.notify();
+    }
+
+    /// Step to the previous match and reveal it.
+    pub fn find_prev(&mut self, cx: &mut Context<Self>) {
+        if !self.find.open {
+            return;
+        }
+        if self.find.dirty {
+            self.find_recompute();
+        }
+        self.find.prev();
+        self.find_reveal_current(cx);
+        cx.notify();
+    }
+
+    /// Toggle whether the query matches case exactly.
+    pub fn toggle_find_case_sensitive(&mut self, cx: &mut Context<Self>) {
+        self.find.case_sensitive = !self.find.case_sensitive;
+        self.find.dirty = true;
+        self.find_recompute();
+        cx.notify();
+    }
+
+    fn find_reveal_current(&self, cx: &App) {
+        if let Some(found) = self.find.current_match() {
+            self.scroll_row_into_view(found.row as usize, ScrollStrategy::Center, cx);
+        }
+    }
+
+    /// Whether the find bar is on screen.
+    pub fn find_is_open(&self) -> bool {
+        self.find.open
+    }
+
+    /// The matches and the styles the row painter draws them in.
+    fn find_overlay(&self, cx: &App) -> Option<find::FindOverlay> {
+        if !self.find.open || self.find.matches.is_empty() {
+            return None;
+        }
+        let warning = cx.status().warning;
+        let match_style = HighlightStyle {
+            background_color: Some(gpui::Hsla { a: 0.30, ..warning }),
+            ..Default::default()
+        };
+        let current_style = HighlightStyle {
+            background_color: Some(gpui::Hsla { a: 0.55, ..warning }),
+            ..Default::default()
+        };
+        Some(find::FindOverlay::new(
+            &self.find.matches,
+            self.find.current_match(),
+            match_style,
+            current_style,
+        ))
+    }
+
+    /// The find bar above the rows.
+    pub(crate) fn render_find_bar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.find.pending_focus {
+            self.find.pending_focus = false;
+            // The bar is not in the frame yet; focusing before it is drawn is
+            // lost, so the input takes focus once this frame has rendered.
+            cx.on_next_frame(window, move |this, window, cx| {
+                this.find_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+            });
+        }
+        let colors = cx.colors();
+        let current = self.find.current.map_or(0, |ix| ix + 1);
+        let count = if self.find.query.is_empty() {
+            SharedString::from("")
+        } else {
+            t!(
+                "diff.find.count",
+                current = current,
+                total = self.find.matches.len()
+            )
+        };
+        div()
+            .id("diff-find-bar")
+            // The diff container focuses itself on click; a click in the find
+            // bar must reach its input instead of bouncing focus back out.
+            .on_mouse_down(
+                MouseButton::Left,
+                |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                    cx.stop_propagation();
+                },
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.find_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+                cx.stop_propagation();
+            }))
+            .h(px(34.))
+            .w_full()
+            .h_flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .bg(colors.toolbar_background)
+            .border_b_1()
+            .border_color(colors.border_variant)
+            .child(div().flex_1().min_w_0().child(self.find_input.clone()))
+            .child(
+                Button::new("diff-find-case", "Aa")
+                    .size(ButtonSize::Compact)
+                    .style(if self.find.case_sensitive {
+                        ButtonStyle::Tinted(rgitui_ui::TintColor::Accent)
+                    } else {
+                        ButtonStyle::Subtle
+                    })
+                    .tooltip(t!("diff.find.case_sensitive"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.toggle_find_case_sensitive(cx);
+                    })),
+            )
+            .child(Label::new(count).size(LabelSize::Small).color(Color::Muted))
+            .child(
+                IconButton::new("diff-find-prev", IconName::ChevronUp)
+                    .size(ButtonSize::Compact)
+                    .color(Color::Muted)
+                    .tooltip(t!("diff.find.previous"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find_prev(cx))),
+            )
+            .child(
+                IconButton::new("diff-find-next", IconName::ChevronDown)
+                    .size(ButtonSize::Compact)
+                    .color(Color::Muted)
+                    .tooltip(t!("diff.find.next"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find_next(cx))),
+            )
+            .child(
+                IconButton::new("diff-find-close", IconName::X)
+                    .size(ButtonSize::Compact)
+                    .color(Color::Muted)
+                    .tooltip(t!("diff.find.close"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_find(cx))),
+            )
+            .into_any_element()
     }
 
     /// Follow the diff settings when they change, in this viewer and every
@@ -1675,6 +1910,7 @@ impl DiffViewer {
         self.display_rows = Arc::clone(&self.base_display_rows);
         self.sbs_rows = Arc::clone(&self.base_sbs_rows);
         self.display_longest_row_ix = prepared.display_longest_row_ix;
+        self.find.dirty = true;
         // A selection names rows by their place, which new rows give to
         // other lines.
         self.text_selection.clear();
@@ -1877,6 +2113,7 @@ impl DiffViewer {
         self.palette = Palette::default();
         self.expanded_lines = Arc::default();
         self.display_longest_row_ix = 0;
+        self.find.dirty = true;
     }
 
     /// Drop the conflict rows, prepared and shown.
@@ -1884,6 +2121,7 @@ impl DiffViewer {
         self.three_way_rows = Arc::default();
         self.base_three_way_rows = Arc::default();
         self.expanded_lines = Arc::default();
+        self.find.dirty = true;
     }
 
     /// Install freshly prepared conflict rows. Their lines are numbered as
@@ -1895,6 +2133,7 @@ impl DiffViewer {
         self.three_way_rows = Arc::clone(&self.base_three_way_rows);
         self.expanded_lines = Arc::default();
         self.text_selection.clear();
+        self.find.dirty = true;
     }
 
     /// Show or stop showing the whole of the cut-short line `key`, whose row
@@ -1940,6 +2179,7 @@ impl DiffViewer {
         }
         self.display_longest_row_ix =
             Self::longest_row_ix(DiffDisplayMode::Unified, &self.display_rows, &[], &[]);
+        self.find.dirty = true;
     }
 
     /// Set a 3-way conflict diff to display.
@@ -4789,16 +5029,21 @@ impl DiffViewer {
     /// the same for all four panels, so the pane draws no ring of its own.
     fn render_container(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let editor_bg = cx.colors().editor_background;
+        let key_context = match (
+            self.display_mode == DiffDisplayMode::ThreeWay,
+            self.find.open,
+        ) {
+            (true, true) => "DiffViewer ConflictResolver FindOpen",
+            (true, false) => "DiffViewer ConflictResolver",
+            (false, true) => "DiffViewer FindOpen",
+            (false, false) => "DiffViewer",
+        };
         div()
             .id("diff-viewer")
             .track_focus(&self.focus_handle)
             // Bindings scoped to `DiffViewer` resolve to `diff::*` actions the
             // workspace root handles; this crate cannot name them itself.
-            .key_context(if self.display_mode == DiffDisplayMode::ThreeWay {
-                "DiffViewer ConflictResolver"
-            } else {
-                "DiffViewer"
-            })
+            .key_context(key_context)
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_mouse_selection))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_mouse_selection))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -5407,6 +5652,9 @@ impl Render for DiffViewer {
             self.display_rows.len(),
             self.sbs_rows.len()
         );
+        if self.find.open && (self.find.dirty || self.find.row_set != Some(self.row_set())) {
+            self.find_recompute();
+        }
         // The diff's own states come first: a failure, a load in progress or
         // no file at all read the same whatever the file would be shown as.
         if self.error.is_none() && !self.loading && self.diff.is_some() {
@@ -5510,6 +5758,9 @@ impl Render for DiffViewer {
         let mut container = self.render_container(cx);
         if let Some(header) = self.render_file_header(true, cx) {
             container = container.child(header);
+        }
+        if self.find.open {
+            container = container.child(self.render_find_bar(window, cx));
         }
 
         if self.display_mode == DiffDisplayMode::ThreeWay {
@@ -7447,6 +7698,34 @@ mod view_tests {
             requests.is_empty(),
             "a stashed diff must not be stageable, but the viewer emitted {requests:?}"
         );
+    }
+
+    #[test]
+    fn find_bar_finds_and_steps_through_matches() {
+        let mut probe = ViewTest::open(StagingProbe::new);
+        show(&mut probe, one_hunk_diff(), DiffSource::Worktree);
+        probe.update(|probe, window, cx| {
+            probe.viewer.update(cx, |viewer, cx| {
+                viewer.open_find(window, cx);
+                assert!(viewer.find_is_open());
+                viewer.find.query = "l".to_string();
+                viewer.find.dirty = true;
+                viewer.find_recompute();
+                assert_eq!(viewer.find.matches.len(), 3);
+                assert_eq!(viewer.find.current, Some(0));
+                viewer.find_next(cx);
+                assert_eq!(viewer.find.current, Some(1));
+                viewer.find_next(cx);
+                assert_eq!(viewer.find.current, Some(2));
+                viewer.find_next(cx);
+                assert_eq!(viewer.find.current, Some(0));
+                viewer.find_prev(cx);
+                assert_eq!(viewer.find.current, Some(2));
+                viewer.close_find(cx);
+                assert!(!viewer.find_is_open());
+                assert!(viewer.find.matches.is_empty());
+            });
+        });
     }
 
     /// A line too long to draw whole is staged as the line it is: the requests

@@ -854,7 +854,13 @@ fn a_diff_row_is_shaped_in_the_code_font_not_the_interface_font() {
                 let crate::DisplayRow::Line { styled, .. } = row else {
                     continue;
                 };
-                for run in painter.code_runs(styled, &viewer.palette, gpui::black(), window) {
+                for run in painter.code_runs(
+                    rgitui_ui::TextKey::new(crate::row_view::UNIFIED_SCOPE, 0),
+                    styled,
+                    &viewer.palette,
+                    gpui::black(),
+                    window,
+                ) {
                     assert_eq!(run.font.family, painter.code_font.family);
                     assert_eq!(run.font.features, painter.code_font.features);
                     shaped += 1;

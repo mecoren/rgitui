@@ -510,6 +510,7 @@ impl DiffViewer {
         self.content_preparing = false;
         self.file_generation = self.file_generation.wrapping_add(1);
         self.file = FileRows::default();
+        self.find.dirty = true;
         self.file_built_from = None;
         self.file_building = None;
         self.file_issue = None;
@@ -586,6 +587,7 @@ impl DiffViewer {
         let generation = self.file_generation;
         if let Err(issue) = text_of(version) {
             self.file = FileRows::default();
+            self.find.dirty = true;
             self.file_issue = Some(issue);
             self.file_built_from = Some(built_from);
             self.file_building = None;
@@ -665,6 +667,7 @@ impl DiffViewer {
         cx: &mut Context<Self>,
     ) {
         self.file = rows;
+        self.find.dirty = true;
         self.file_issue = None;
         self.file_shows_old_side = old_side;
         if self.row_set() == RowSet::File {
@@ -683,13 +686,16 @@ impl DiffViewer {
     /// none.
     pub(crate) fn render_file_view(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let status = self.file_status(cx);
         let mut container = self.render_container(cx);
         if let Some(header) = self.render_file_header(status.is_none(), cx) {
             container = container.child(header);
+        }
+        if self.find.open {
+            container = container.child(self.render_find_bar(window, cx));
         }
         let body = match status {
             Some(status) => status,

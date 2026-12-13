@@ -375,6 +375,7 @@ mod tests {
             ("/", "detail::FileSearch", "rgitui::Search"),
             ("/", "sidebar::FilterBranches", "rgitui::Search"),
             ("secondary-f", "detail::FileSearch", "rgitui::Search"),
+            ("secondary-f", "diff::DiffFind", "rgitui::Search"),
             ("secondary-f", "sidebar::FilterBranches", "rgitui::Search"),
         ];
         expected.sort_unstable();

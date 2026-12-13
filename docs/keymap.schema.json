@@ -573,6 +573,22 @@
           "description": "Clear the diff's text selection, then its selected rows. Command id: `diff_clear_selection`."
         },
         {
+          "const": "diff::DiffFind",
+          "description": "Find text in the diff. Command id: `diff_find`."
+        },
+        {
+          "const": "diff::DiffFindNext",
+          "description": "Jump to the next find match. Command id: `diff_find_next`."
+        },
+        {
+          "const": "diff::DiffFindPrevious",
+          "description": "Jump to the previous find match. Command id: `diff_find_previous`."
+        },
+        {
+          "const": "diff::DiffFindClose",
+          "description": "Close the diff's find bar. Command id: `diff_find_close`."
+        },
+        {
           "const": "diff::DiffExtendSelectionLeft",
           "description": "Extend the diff's text selection one character to the left. Command id: `diff_extend_selection_left`."
         },

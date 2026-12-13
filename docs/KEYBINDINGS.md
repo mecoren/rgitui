@@ -183,6 +183,10 @@ The file is reloaded when you save it. Bindings you add win over the defaults. T
 | `secondary-c` | `DiffViewer && !modal && !TextInput` | `diff::CopyDiffSelection` | Copy the selected diff lines to the clipboard. |
 | `secondary-a` | `DiffViewer && !modal && !TextInput` | `diff::SelectAllDiffLines` | Select every line in the diff. |
 | `escape` | `DiffViewer && !modal && !TextInput` | `diff::DiffClearSelection` | Clear the diff's text selection, then its selected rows. |
+| `secondary-f` | `DiffViewer && !modal && !TextInput` | `diff::DiffFind` | Find text in the diff. |
+| `enter` | `DiffViewer && FindOpen && !modal` | `diff::DiffFindNext` | Jump to the next find match. |
+| `shift-enter` | `DiffViewer && FindOpen && !modal` | `diff::DiffFindPrevious` | Jump to the previous find match. |
+| `escape` | `DiffViewer && FindOpen && !modal` | `diff::DiffFindClose` | Close the diff's find bar. |
 | `shift-left` | `DiffViewer && !modal && !TextInput` | `diff::DiffExtendSelectionLeft` | Extend the diff's text selection one character to the left. |
 | `shift-right` | `DiffViewer && !modal && !TextInput` | `diff::DiffExtendSelectionRight` | Extend the diff's text selection one character to the right. |
 | `shift-up` | `DiffViewer && !modal && !TextInput` | `diff::DiffExtendSelectionUp` | Extend the diff's text selection one line up. |
@@ -303,5 +307,6 @@ The deepest match wins, so a few of the shortcuts above cannot be reached while 
 | `/` | `detail::FileSearch` | the commit detail panel | `rgitui::Search` |
 | `secondary-f` | `detail::FileSearch` | the commit detail panel | `rgitui::Search` |
 | `escape` | `diff::DiffClearSelection` | the diff viewer | `menu::Cancel` |
+| `secondary-f` | `diff::DiffFind` | the diff viewer | `rgitui::Search` |
 | `escape` | `blame::BlameShowDiff` | the blame view | `menu::Cancel` |
 | `escape` | `history::HistoryShowDiff` | the file history | `menu::Cancel` |

@@ -204,7 +204,7 @@ impl Workspace {
     pub(super) fn dispatch_diff_command(
         &mut self,
         cmd: CommandId,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match cmd {
@@ -244,9 +244,16 @@ impl Workspace {
             CommandId::RevertFile => diff.revert_file(cx),
             CommandId::CopyDiffSelection => diff.copy_selection(cx),
             CommandId::SelectAllDiffLines => diff.select_all_lines(cx),
+            CommandId::DiffFind => diff.toggle_find(window, cx),
+            CommandId::DiffFindNext => diff.find_next(cx),
+            CommandId::DiffFindPrevious => diff.find_prev(cx),
+            CommandId::DiffFindClose => diff.close_find(cx),
             CommandId::DiffClearSelection => {
-                // Nothing selected: Escape goes on to leave focus mode or home.
-                if !diff.clear_selection(cx) {
+                // The find bar owns Escape while it is open; closing it must
+                // not also clear the line selection underneath.
+                if diff.find_is_open() {
+                    diff.close_find(cx);
+                } else if !diff.clear_selection(cx) {
                     cx.propagate();
                 }
             }
@@ -587,6 +594,12 @@ impl Workspace {
                 tab.diff_viewer
                     .update(cx, |diff, cx| diff.toggle_whitespace(cx));
             }
+            // Find needs the diff viewer's own focus; it is bound there and
+            // not offered from the palette, which holds focus while open.
+            CommandId::DiffFind
+            | CommandId::DiffFindNext
+            | CommandId::DiffFindPrevious
+            | CommandId::DiffFindClose => {}
             CommandId::Pull => {
                 let local_changes = Self::pull_local_changes_setting(cx);
                 let worktree_path = tab.effective_repo_path(cx);
