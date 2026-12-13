@@ -35,6 +35,8 @@ pub enum SidebarEvent {
     BranchSelected(String),
     BranchCheckout(String),
     BranchCreate,
+    /// Create a local branch from the given remote branch.
+    BranchCreateFrom(String),
     BranchDelete(String),
     BranchRename(String),
     BranchCopyName(String),
@@ -43,8 +45,16 @@ pub enum SidebarEvent {
     RemotePull(String),
     RemotePush(String),
     RemoteRemove(String),
+    /// Copy the URL of a remote.
+    RemoteCopyUrl(String),
     /// Change the URL a remote fetches from and pushes to.
     RemoteEdit(String),
+    /// Pull the given remote branch into the current branch.
+    RemoteBranchPull(String),
+    /// Rename the given remote branch on its remote.
+    RemoteBranchRename(String),
+    /// Delete the given remote branch from its remote.
+    RemoteBranchDelete(String),
     TagSelected(String),
     TagCheckout(String),
     TagDelete(String),
@@ -2300,6 +2310,16 @@ enum RowMenuTarget {
         name: String,
         is_head: bool,
     },
+    Remote {
+        name: String,
+        url: Option<String>,
+    },
+    RemoteBranch {
+        /// The full remote-tracking name, e.g. `origin/feature`.
+        name: String,
+        /// The remote it belongs to.
+        remote: String,
+    },
     Stash(usize),
     Worktree {
         index: usize,
@@ -2391,6 +2411,92 @@ impl RowMenuTarget {
                     ),
                 ]
             }
+            RowMenuTarget::Remote { name, url } => {
+                let mut items = vec![
+                    RowMenuItem::new(
+                        IconName::Refresh,
+                        t!("common.fetch_remote.tooltip"),
+                        SidebarEvent::RemoteFetch(name.clone()),
+                    ),
+                    RowMenuItem::new(
+                        IconName::ArrowDown,
+                        t!("common.pull_remote.tooltip"),
+                        SidebarEvent::RemotePull(name.clone()),
+                    ),
+                    RowMenuItem::new(
+                        IconName::ArrowUp,
+                        t!("common.push_remote.tooltip"),
+                        SidebarEvent::RemotePush(name.clone()),
+                    ),
+                ];
+                if let Some(url) = url {
+                    items.push(RowMenuItem::new(
+                        IconName::Copy,
+                        t!("sidebar.remote.copy_url"),
+                        SidebarEvent::RemoteCopyUrl(url.clone()),
+                    ));
+                }
+                items.push(RowMenuItem::new(
+                    IconName::Edit,
+                    t!("sidebar.edit_remote.tooltip"),
+                    SidebarEvent::RemoteEdit(name.clone()),
+                ));
+                items.push(None);
+                items.push(RowMenuItem::destructive(
+                    IconName::Trash,
+                    t!("sidebar.remove_remote.tooltip"),
+                    SidebarEvent::RemoteRemove(name.clone()),
+                ));
+                items
+            }
+            RowMenuTarget::RemoteBranch { name, remote } => vec![
+                RowMenuItem::new(
+                    IconName::Check,
+                    t!("sidebar.checkout_branch.tooltip"),
+                    SidebarEvent::BranchCheckout(name.clone()),
+                ),
+                RowMenuItem::new(
+                    IconName::GitBranch,
+                    t!("sidebar.remote_branch.new_branch"),
+                    SidebarEvent::BranchCreateFrom(name.clone()),
+                ),
+                RowMenuItem::new(
+                    IconName::GitCompare,
+                    t!("sidebar.review_changes"),
+                    SidebarEvent::BranchReview(name.clone()),
+                ),
+                RowMenuItem::new(
+                    IconName::GitMerge,
+                    t!("sidebar.merge_branch.tooltip"),
+                    SidebarEvent::MergeBranch(name.clone()),
+                ),
+                RowMenuItem::new(
+                    IconName::ArrowDown,
+                    t!("sidebar.remote_branch.pull_into_current"),
+                    SidebarEvent::RemoteBranchPull(name.clone()),
+                ),
+                RowMenuItem::new(
+                    IconName::Refresh,
+                    t!("sidebar.remote_branch.update"),
+                    SidebarEvent::RemoteFetch(remote.clone()),
+                ),
+                RowMenuItem::new(
+                    IconName::Copy,
+                    t!("sidebar.copy_branch.tooltip"),
+                    SidebarEvent::BranchCopyName(name.clone()),
+                ),
+                RowMenuItem::new(
+                    IconName::Edit,
+                    t!("sidebar.remote_branch.rename"),
+                    SidebarEvent::RemoteBranchRename(name.clone()),
+                ),
+                None,
+                RowMenuItem::destructive(
+                    IconName::Trash,
+                    t!("sidebar.remote_branch.delete"),
+                    SidebarEvent::RemoteBranchDelete(name.clone()),
+                ),
+            ],
             RowMenuTarget::Stash(index) => vec![
                 RowMenuItem::new(
                     IconName::Check,
@@ -3384,6 +3490,10 @@ impl Sidebar {
                             None => url.clone(),
                         };
                         let w_click = sidebar.clone();
+                        let w_menu = sidebar.clone();
+                        let w_cursor = sidebar.clone();
+                        let menu_name = name.to_string();
+                        let menu_url = full_url.map(str::to_string);
                         style
                             .row(
                                 ElementId::NamedInteger("remote-item".into(), i as u64),
@@ -3395,6 +3505,24 @@ impl Sidebar {
                             .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                                 Self::place_cursor(&w_click, nav_index, cx);
                             })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                move |event: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                                    Self::place_cursor(&w_cursor, nav_index, cx);
+                                    w_menu
+                                        .update(cx, |this, cx| {
+                                            this.show_row_menu(
+                                                RowMenuTarget::Remote {
+                                                    name: menu_name.clone(),
+                                                    url: menu_url.clone(),
+                                                },
+                                                event.position,
+                                                cx,
+                                            );
+                                        })
+                                        .ok();
+                                },
+                            )
                             .child(row_glyph(None))
                             .child(
                                 div().flex_shrink_0().max_w(relative(0.6)).child(
@@ -3539,7 +3667,15 @@ impl Sidebar {
                         let nav_index = nav_base + i;
                         let name: SharedString = branch.name.clone().into();
                         let w_click = sidebar.clone();
+                        let w_menu = sidebar.clone();
+                        let w_cursor = sidebar.clone();
                         let click_name = name.clone();
+                        let menu_name = name.to_string();
+                        let menu_remote = branch
+                            .name
+                            .split_once('/')
+                            .map(|(remote, _)| remote.to_string())
+                            .unwrap_or_default();
                         style
                             .row(
                                 ElementId::NamedInteger("remote-branch".into(), i as u64),
@@ -3560,6 +3696,24 @@ impl Sidebar {
                                 };
                                 w_click.update(cx, |_, cx| cx.emit(event)).ok();
                             })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                move |event: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                                    Self::place_cursor(&w_cursor, nav_index, cx);
+                                    w_menu
+                                        .update(cx, |this, cx| {
+                                            this.show_row_menu(
+                                                RowMenuTarget::RemoteBranch {
+                                                    name: menu_name.clone(),
+                                                    remote: menu_remote.clone(),
+                                                },
+                                                event.position,
+                                                cx,
+                                            );
+                                        })
+                                        .ok();
+                                },
+                            )
                             .child(row_glyph(None))
                             .child(row_name(name.clone(), Color::Default, false))
                             .child(style.hover_actions(
@@ -5118,6 +5272,14 @@ mod tests {
                 name: "topic".into(),
                 is_head: false,
             },
+            RowMenuTarget::Remote {
+                name: "origin".into(),
+                url: Some("https://example.com/repo.git".into()),
+            },
+            RowMenuTarget::RemoteBranch {
+                name: "origin/topic".into(),
+                remote: "origin".into(),
+            },
             RowMenuTarget::Stash(1),
         ] {
             let items = target.items();
@@ -5130,6 +5292,69 @@ mod tests {
             let destructive = items.iter().flatten().filter(|i| i.destructive).count();
             assert_eq!(destructive, 1, "{target:?} has one destructive entry");
         }
+    }
+
+    #[test]
+    fn a_remote_branch_menu_offers_the_actions_of_its_remote_branch() {
+        let events: Vec<Option<SidebarEvent>> = RowMenuTarget::RemoteBranch {
+            name: "origin/feature".into(),
+            remote: "origin".into(),
+        }
+        .items()
+        .into_iter()
+        .map(|item| item.map(|item| item.event))
+        .collect();
+
+        assert_eq!(
+            events,
+            vec![
+                Some(SidebarEvent::BranchCheckout("origin/feature".into())),
+                Some(SidebarEvent::BranchCreateFrom("origin/feature".into())),
+                Some(SidebarEvent::BranchReview("origin/feature".into())),
+                Some(SidebarEvent::MergeBranch("origin/feature".into())),
+                Some(SidebarEvent::RemoteBranchPull("origin/feature".into())),
+                Some(SidebarEvent::RemoteFetch("origin".into())),
+                Some(SidebarEvent::BranchCopyName("origin/feature".into())),
+                Some(SidebarEvent::RemoteBranchRename("origin/feature".into())),
+                None,
+                Some(SidebarEvent::RemoteBranchDelete("origin/feature".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_remote_menu_offers_its_management_actions() {
+        let items = RowMenuTarget::Remote {
+            name: "origin".into(),
+            url: Some("https://example.com/repo.git".into()),
+        }
+        .items();
+        let events: Vec<SidebarEvent> = items
+            .iter()
+            .flatten()
+            .map(|item| item.event.clone())
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                SidebarEvent::RemoteFetch("origin".into()),
+                SidebarEvent::RemotePull("origin".into()),
+                SidebarEvent::RemotePush("origin".into()),
+                SidebarEvent::RemoteCopyUrl("https://example.com/repo.git".into()),
+                SidebarEvent::RemoteEdit("origin".into()),
+                SidebarEvent::RemoteRemove("origin".into()),
+            ]
+        );
+
+        let without_url = RowMenuTarget::Remote {
+            name: "origin".into(),
+            url: None,
+        }
+        .items();
+        assert!(!without_url
+            .iter()
+            .flatten()
+            .any(|item| matches!(item.event, SidebarEvent::RemoteCopyUrl(_))));
     }
 
     #[test]

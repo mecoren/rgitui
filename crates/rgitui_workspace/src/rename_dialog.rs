@@ -10,13 +10,21 @@ use crate::CommandId;
 /// Events emitted by the rename dialog.
 #[derive(Debug, Clone)]
 pub enum RenameDialogEvent {
-    Rename { old_name: String, new_name: String },
+    Rename {
+        old_name: String,
+        new_name: String,
+        /// The remote whose branch is being renamed; `None` renames a local
+        /// branch.
+        remote: Option<String>,
+    },
     Dismissed,
 }
 
-/// A modal dialog for renaming a Git branch.
+/// A modal dialog for renaming a Git branch, local or on a remote.
 pub struct RenameDialog {
     old_name: String,
+    /// Set when the branch being renamed lives on a remote.
+    remote: Option<String>,
     editor: Entity<TextInput>,
     error: Option<NameProblem>,
     /// Names already used by refs of this kind in the repository, so a
@@ -60,6 +68,7 @@ impl RenameDialog {
 
         Self {
             old_name: String::new(),
+            remote: None,
             editor,
             error: None,
             taken: Vec::new(),
@@ -69,8 +78,25 @@ impl RenameDialog {
         }
     }
 
-    /// Show the dialog for renaming the given branch.
+    /// Show the dialog for renaming the given local branch.
     pub fn show_visible(&mut self, old_name: String, taken: Vec<String>, cx: &mut Context<Self>) {
+        self.remote = None;
+        self.show_with_name(old_name, taken, cx);
+    }
+
+    /// Show the dialog for renaming `old_branch` on `remote`.
+    pub fn show_remote_visible(
+        &mut self,
+        remote: String,
+        old_branch: String,
+        taken: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote = Some(remote);
+        self.show_with_name(old_branch, taken, cx);
+    }
+
+    fn show_with_name(&mut self, old_name: String, taken: Vec<String>, cx: &mut Context<Self>) {
         // The branch being renamed may keep its own name (or change only its
         // case), so it is not a clash.
         self.taken = taken.into_iter().filter(|name| *name != old_name).collect();
@@ -85,6 +111,7 @@ impl RenameDialog {
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
         self.old_name.clear();
+        self.remote = None;
         self.editor.update(cx, |e, cx| e.clear(cx));
         self.set_error(None, cx);
         cx.emit(RenameDialogEvent::Dismissed);
@@ -116,13 +143,16 @@ impl RenameDialog {
         }
 
         let old = self.old_name.clone();
+        let remote = self.remote.clone();
         self.visible = false;
         self.old_name.clear();
+        self.remote = None;
         self.editor.update(cx, |e, cx| e.clear(cx));
         self.set_error(None, cx);
         cx.emit(RenameDialogEvent::Rename {
             old_name: old,
             new_name,
+            remote,
         });
         cx.notify();
     }
@@ -156,17 +186,30 @@ impl Render for RenameDialog {
 
         let new_name = self.editor.read(cx).text();
         let can_rename = !new_name.is_empty() && self.error.is_none() && new_name != self.old_name;
+        let current = match self.remote.as_deref() {
+            Some(remote) => format!("{remote}/{}", self.old_name),
+            None => self.old_name.clone(),
+        };
+        let title = if self.remote.is_some() {
+            t!("rename_dialog.title_remote")
+        } else {
+            t!("rename_dialog.title")
+        };
+        let note = self
+            .remote
+            .as_ref()
+            .map(|_| t!("rename_dialog.remote_hint"));
 
-        Dialog::new("rename-dialog", t!("rename_dialog.title"))
+        Dialog::new("rename-dialog", title)
             .icon(IconName::Edit)
             .child(context_line(
                 t!("rename_dialog.current"),
                 IconName::GitBranch,
-                self.old_name.clone(),
+                current,
             ))
             .child(
                 field(t!("rename_dialog.new"), self.editor.clone()).child(field_note(
-                    None,
+                    note,
                     self.error.as_ref().map(NameProblem::message),
                 )),
             )

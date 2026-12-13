@@ -207,6 +207,100 @@ fn run_pull(
     }
 }
 
+/// Delete `branch_name` on `remote_name`, returning what git printed.
+fn delete_remote_branch(
+    worktree_path: &Path,
+    remote_name: &str,
+    branch_name: &str,
+    progress: &NetworkProgress,
+) -> Result<Option<String>> {
+    validate_remote_name(remote_name)?;
+    validate_branch_name(branch_name)?;
+    run_git_network_command(
+        worktree_path,
+        &["push", remote_name, "--delete", branch_name],
+        Some(progress),
+    )
+}
+
+/// Publish `oid` as `branch_name` on `remote_name`, returning what git
+/// printed.
+fn publish_remote_branch(
+    worktree_path: &Path,
+    remote_name: &str,
+    branch_name: &str,
+    oid: git2::Oid,
+    progress: &NetworkProgress,
+) -> Result<Option<String>> {
+    validate_remote_name(remote_name)?;
+    validate_branch_name(branch_name)?;
+    let refspec = format!("{oid}:refs/heads/{branch_name}");
+    run_git_network_command(
+        worktree_path,
+        &["push", remote_name, &refspec],
+        Some(progress),
+    )
+}
+
+/// Rename `old_branch` to `new_branch` on `remote_name`: publish the new name
+/// at the old tip, then delete the old name.
+///
+/// Two pushes rather than one refspec pair, so that a refusal to delete (a
+/// protected or default branch) is reported as exactly that, after the new
+/// branch has already been published.
+fn rename_remote_branch(
+    worktree_path: &Path,
+    remote_name: &str,
+    old_branch: &str,
+    new_branch: &str,
+    progress: &NetworkProgress,
+) -> Result<Option<String>> {
+    validate_remote_name(remote_name)?;
+    validate_branch_name(old_branch)?;
+    validate_branch_name(new_branch)?;
+
+    let old_ref = format!("refs/remotes/{remote_name}/{old_branch}");
+    let new_ref = format!("refs/remotes/{remote_name}/{new_branch}");
+    let missing = || {
+        error(msg!(
+            "git.error.remote_branch_not_found",
+            remote = remote_name,
+            branch = old_branch
+        ))
+    };
+    let oid = {
+        let repo = Repository::open(worktree_path)?;
+        let reference = repo.find_reference(&old_ref).map_err(|_| missing())?;
+        reference.target().ok_or_else(missing)?
+    };
+
+    let created = publish_remote_branch(worktree_path, remote_name, new_branch, oid, progress)?;
+    if let Err(delete_error) = run_git_network_command(
+        worktree_path,
+        &["push", remote_name, "--delete", old_branch],
+        Some(progress),
+    ) {
+        return Err(error(msg!(
+            "git.rename_remote_branch.partial",
+            remote = remote_name,
+            old_branch = old_branch,
+            new_branch = new_branch,
+            error = error_message(&delete_error)
+        )));
+    }
+
+    // git updates the remote-tracking refs of both names itself; make sure of
+    // it anyway, so the sidebar does not keep showing the old branch until the
+    // next fetch.
+    if let Ok(repo) = Repository::open(worktree_path) {
+        let _ = repo.reference(&new_ref, oid, true, "rename remote branch");
+        if let Ok(mut stale) = repo.find_reference(&old_ref) {
+            let _ = stale.delete();
+        }
+    }
+    Ok(created)
+}
+
 impl GitProject {
     pub fn fetch_default_at(
         &mut self,
@@ -781,6 +875,209 @@ impl GitProject {
             })?
         })
     }
+
+    /// Delete `branch_name` on `remote_name`, running git in `worktree_path`.
+    pub fn delete_remote_branch_at(
+        &mut self,
+        remote_name: &str,
+        branch_name: &str,
+        worktree_path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        log::info!(
+            "delete_remote_branch: remote={} branch={} worktree={}",
+            remote_name,
+            branch_name,
+            worktree_path.display()
+        );
+        let remote_name = remote_name.to_string();
+        let branch_name = branch_name.to_string();
+        let task_remote_name = remote_name.clone();
+        let task_branch_name = branch_name.clone();
+        let task_worktree_path = worktree_path.to_path_buf();
+        let refresh = self.operation_refresh(worktree_path);
+        let progress = NetworkProgress::new();
+        let task_progress = progress.clone();
+        let operation_id = self.begin_network_operation(
+            GitOperationKind::DeleteRemoteBranch,
+            msg!(
+                "git.delete_remote_branch.running",
+                remote = &remote_name,
+                branch = &branch_name
+            ),
+            Some(remote_name.clone()),
+            Some(branch_name.clone()),
+            worktree_path,
+            progress,
+            cx,
+        );
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result: anyhow::Result<(Option<String>, RefreshData)> = cx
+                .background_executor()
+                .spawn(async move {
+                    let details = delete_remote_branch(
+                        &task_worktree_path,
+                        &task_remote_name,
+                        &task_branch_name,
+                        &task_progress,
+                    )?;
+                    let data = refresh.gather()?;
+                    anyhow::Ok((details, data))
+                })
+                .await;
+
+            cx.update(|cx| {
+                this.update(cx, |this, cx| {
+                    match result {
+                        Ok((details, data)) => {
+                            this.apply_operation_refresh(data, cx);
+                            this.complete_op(
+                                operation_id,
+                                GitOperationKind::DeleteRemoteBranch,
+                                msg!(
+                                    "git.delete_remote_branch.done",
+                                    remote = &remote_name,
+                                    branch = &branch_name
+                                ),
+                                (
+                                    details
+                                        .map(Message::verbatim)
+                                        .or(Some(msg!("git.delete_remote_branch.detail"))),
+                                    Some(remote_name.clone()),
+                                    Some(branch_name.clone()),
+                                ),
+                                cx,
+                            );
+                            cx.emit(GitProjectEvent::RefsChanged);
+                        }
+                        Err(e) => {
+                            log::error!("Delete remote branch failed: {}", e);
+                            this.fail_op_with_error(
+                                operation_id,
+                                GitOperationKind::DeleteRemoteBranch,
+                                msg!(
+                                    "git.delete_remote_branch.failed",
+                                    remote = &remote_name,
+                                    branch = &branch_name
+                                ),
+                                &e,
+                                (Some(remote_name.clone()), Some(branch_name.clone()), false),
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                    Ok(())
+                })
+            })?
+        })
+    }
+
+    /// Rename `old_branch` to `new_branch` on `remote_name`: publish the new
+    /// name at the old tip, then delete the old name.
+    pub fn rename_remote_branch_at(
+        &mut self,
+        remote_name: &str,
+        old_branch: &str,
+        new_branch: &str,
+        worktree_path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        log::info!(
+            "rename_remote_branch: remote={} old={} new={} worktree={}",
+            remote_name,
+            old_branch,
+            new_branch,
+            worktree_path.display()
+        );
+        let remote_name = remote_name.to_string();
+        let old_branch = old_branch.to_string();
+        let new_branch = new_branch.to_string();
+        let task_remote_name = remote_name.clone();
+        let task_old_branch = old_branch.clone();
+        let task_new_branch = new_branch.clone();
+        let task_worktree_path = worktree_path.to_path_buf();
+        let refresh = self.operation_refresh(worktree_path);
+        let progress = NetworkProgress::new();
+        let task_progress = progress.clone();
+        let operation_id = self.begin_network_operation(
+            GitOperationKind::RenameRemoteBranch,
+            msg!(
+                "git.rename_remote_branch.running",
+                remote = &remote_name,
+                old_branch = &old_branch,
+                new_branch = &new_branch
+            ),
+            Some(remote_name.clone()),
+            Some(old_branch.clone()),
+            worktree_path,
+            progress,
+            cx,
+        );
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result: anyhow::Result<(Option<String>, RefreshData)> = cx
+                .background_executor()
+                .spawn(async move {
+                    let details = rename_remote_branch(
+                        &task_worktree_path,
+                        &task_remote_name,
+                        &task_old_branch,
+                        &task_new_branch,
+                        &task_progress,
+                    )?;
+                    let data = refresh.gather()?;
+                    anyhow::Ok((details, data))
+                })
+                .await;
+
+            cx.update(|cx| {
+                this.update(cx, |this, cx| {
+                    match result {
+                        Ok((details, data)) => {
+                            this.apply_operation_refresh(data, cx);
+                            this.complete_op(
+                                operation_id,
+                                GitOperationKind::RenameRemoteBranch,
+                                msg!(
+                                    "git.rename_remote_branch.done",
+                                    remote = &remote_name,
+                                    old_branch = &old_branch,
+                                    new_branch = &new_branch
+                                ),
+                                (
+                                    details
+                                        .map(Message::verbatim)
+                                        .or(Some(msg!("git.rename_remote_branch.detail"))),
+                                    Some(remote_name.clone()),
+                                    Some(new_branch.clone()),
+                                ),
+                                cx,
+                            );
+                            cx.emit(GitProjectEvent::RefsChanged);
+                        }
+                        Err(e) => {
+                            log::error!("Rename remote branch failed: {}", e);
+                            this.fail_op_with_error(
+                                operation_id,
+                                GitOperationKind::RenameRemoteBranch,
+                                msg!(
+                                    "git.rename_remote_branch.failed",
+                                    remote = &remote_name,
+                                    old_branch = &old_branch,
+                                    new_branch = &new_branch
+                                ),
+                                &e,
+                                (Some(remote_name.clone()), Some(old_branch.clone()), false),
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                    Ok(())
+                })
+            })?
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1173,5 +1470,59 @@ mod tests {
         ] {
             assert_eq!(local_changes_block(output), None, "for {output:?}");
         }
+    }
+
+    /// Publish `main` as `branch` on `origin` and fetch it back, so the
+    /// checkout has the remote-tracking ref the menu actions work from.
+    fn push_remote_branch(checkout: &TempRepo, branch: &str) {
+        let refspec = format!("main:refs/heads/{branch}");
+        git(checkout, &["push", "origin", &refspec]);
+        git(checkout, &["fetch", "origin"]);
+    }
+
+    #[test]
+    fn deleting_a_remote_branch_removes_it_from_the_remote_and_the_tracking_refs() {
+        let (remote, checkout) = remote_and_checkout(false);
+        push_remote_branch(&checkout, "feature");
+        let progress = NetworkProgress::new();
+
+        delete_remote_branch(checkout.path(), "origin", "feature", &progress).unwrap();
+
+        assert_eq!(git(&remote, &["branch", "--list", "feature"]), "");
+        let repo = Repository::open(checkout.path()).unwrap();
+        assert!(repo.find_reference("refs/remotes/origin/feature").is_err());
+    }
+
+    #[test]
+    fn renaming_a_remote_branch_publishes_the_new_name_and_deletes_the_old_one() {
+        let (remote, checkout) = remote_and_checkout(false);
+        push_remote_branch(&checkout, "feature");
+        let progress = NetworkProgress::new();
+
+        rename_remote_branch(checkout.path(), "origin", "feature", "renamed", &progress).unwrap();
+
+        assert_eq!(git(&remote, &["branch", "--list", "feature"]), "");
+        assert!(git(&remote, &["branch", "--list", "renamed"]).contains("renamed"));
+        let repo = Repository::open(checkout.path()).unwrap();
+        assert!(repo.find_reference("refs/remotes/origin/renamed").is_ok());
+        assert!(repo.find_reference("refs/remotes/origin/feature").is_err());
+    }
+
+    #[test]
+    fn a_refused_delete_leaves_the_new_branch_and_says_so() {
+        let (remote, checkout) = remote_and_checkout(false);
+        let progress = NetworkProgress::new();
+
+        // The remote has `main` checked out, so it refuses to delete it.
+        let error =
+            rename_remote_branch(checkout.path(), "origin", "main", "renamed-main", &progress)
+                .expect_err("deleting the remote's checked-out branch must be refused");
+
+        assert!(
+            error.to_string().contains("renamed-main"),
+            "unhelpful error: {error}"
+        );
+        assert!(git(&remote, &["branch", "--list", "main"]).contains("main"));
+        assert!(git(&remote, &["branch", "--list", "renamed-main"]).contains("renamed-main"));
     }
 }

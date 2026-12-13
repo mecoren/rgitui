@@ -652,17 +652,40 @@ pub(super) fn subscribe_rename_dialog(
     cx.subscribe(
         rename_dialog,
         |this, _rd, event: &RenameDialogEvent, cx| match event {
-            RenameDialogEvent::Rename { old_name, new_name } => {
-                if let Some(tab) = this.tabs.get(this.active_tab) {
-                    let project = tab.project.clone();
+            RenameDialogEvent::Rename {
+                old_name,
+                new_name,
+                remote,
+            } => match remote {
+                Some(remote) => {
+                    let remote = remote.clone();
                     let old = old_name.clone();
                     let new = new_name.clone();
-                    // Reports its own outcome when it finishes.
-                    project.update(cx, |proj, cx| {
-                        proj.rename_branch(&old, &new, cx).detach();
+                    // Renaming on a remote publishes a new branch and deletes
+                    // the old one, so it is confirmed before it runs.
+                    this.dialogs.confirm_dialog.update(cx, |cd, cx| {
+                        cd.show_visible(
+                            ConfirmAction::RemoteBranchRename {
+                                remote,
+                                old_branch: old,
+                                new_branch: new,
+                            },
+                            cx,
+                        );
                     });
                 }
-            }
+                None => {
+                    if let Some(tab) = this.tabs.get(this.active_tab) {
+                        let project = tab.project.clone();
+                        let old = old_name.clone();
+                        let new = new_name.clone();
+                        // Reports its own outcome when it finishes.
+                        project.update(cx, |proj, cx| {
+                            proj.rename_branch(&old, &new, cx).detach();
+                        });
+                    }
+                }
+            },
             RenameDialogEvent::Dismissed => {}
         },
     )
@@ -887,6 +910,35 @@ pub(super) fn subscribe_confirm_dialog(
                             let name = name.clone();
                             project.update(cx, |proj, cx| {
                                 proj.remove_remote(&name, cx).detach();
+                            });
+                        }
+                        ConfirmAction::RemoteBranchDelete { remote, branch } => {
+                            let remote = remote.clone();
+                            let branch = branch.clone();
+                            let worktree_path = this.effective_worktree_path(cx);
+                            project.update(cx, |proj, cx| {
+                                proj.delete_remote_branch_at(&remote, &branch, &worktree_path, cx)
+                                    .detach();
+                            });
+                        }
+                        ConfirmAction::RemoteBranchRename {
+                            remote,
+                            old_branch,
+                            new_branch,
+                        } => {
+                            let remote = remote.clone();
+                            let old = old_branch.clone();
+                            let new = new_branch.clone();
+                            let worktree_path = this.effective_worktree_path(cx);
+                            project.update(cx, |proj, cx| {
+                                proj.rename_remote_branch_at(
+                                    &remote,
+                                    &old,
+                                    &new,
+                                    &worktree_path,
+                                    cx,
+                                )
+                                .detach();
                             });
                         }
                         ConfirmAction::AbortOperation(_) => {
@@ -1800,6 +1852,49 @@ pub(super) fn subscribe_sidebar(
                     cd.show_visible(ConfirmAction::RemoveRemote(name), cx);
                 });
             }
+            SidebarEvent::RemoteCopyUrl(url) => {
+                let url = url.clone();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                this.show_toast(
+                    rgitui_i18n::t!("sidebar.remote.url_copied"),
+                    ToastKind::Info,
+                    cx,
+                );
+            }
+            SidebarEvent::RemoteBranchPull(name) => {
+                let Some((remote, branch)) = name.split_once('/') else {
+                    return;
+                };
+                let remote = remote.to_string();
+                let branch = branch.to_string();
+                let local_changes = Workspace::pull_local_changes_setting(cx);
+                let worktree_path = this.effective_worktree_path(cx);
+                project.update(cx, |proj, cx| {
+                    proj.pull_from_at(&remote, &branch, local_changes, &worktree_path, cx)
+                        .detach();
+                });
+            }
+            SidebarEvent::RemoteBranchRename(name) => {
+                let Some((remote, branch)) = name.split_once('/') else {
+                    return;
+                };
+                let remote = remote.to_string();
+                let branch = branch.to_string();
+                let taken = this.remote_branch_names(&remote, cx);
+                this.dialogs.rename_dialog.update(cx, |rd, cx| {
+                    rd.show_remote_visible(remote, branch, taken, cx);
+                });
+            }
+            SidebarEvent::RemoteBranchDelete(name) => {
+                let Some((remote, branch)) = name.split_once('/') else {
+                    return;
+                };
+                let remote = remote.to_string();
+                let branch = branch.to_string();
+                this.dialogs.confirm_dialog.update(cx, |cd, cx| {
+                    cd.show_visible(ConfirmAction::RemoteBranchDelete { remote, branch }, cx);
+                });
+            }
             SidebarEvent::DiscardFile(path) => {
                 let path = path.clone();
                 this.dialogs.confirm_dialog.update(cx, |cd, cx| {
@@ -1985,6 +2080,13 @@ pub(super) fn subscribe_sidebar(
                 let taken = this.local_branch_names(cx);
                 this.dialogs.branch_dialog.update(cx, |bd, cx| {
                     bd.show_visible(None, taken, cx);
+                });
+            }
+            SidebarEvent::BranchCreateFrom(name) => {
+                let base = name.clone();
+                let taken = this.local_branch_names(cx);
+                this.dialogs.branch_dialog.update(cx, |bd, cx| {
+                    bd.show_visible(Some(base), taken, cx);
                 });
             }
             SidebarEvent::BranchDelete(name) => this.confirm_branch_delete(name.clone(), cx),

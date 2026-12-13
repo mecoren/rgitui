@@ -25,6 +25,17 @@ pub enum ConfirmAction {
     BranchDelete(String),
     TagDelete(String),
     RemoveRemote(String),
+    /// Delete `branch` on `remote`.
+    RemoteBranchDelete {
+        remote: String,
+        branch: String,
+    },
+    /// Rename `old_branch` to `new_branch` on `remote`.
+    RemoteBranchRename {
+        remote: String,
+        old_branch: String,
+        new_branch: String,
+    },
     ResetHard(String),
     ResetSoft(String),
     ResetMixed(String),
@@ -140,6 +151,7 @@ impl ConfirmDialog {
                     | ConfirmAction::BranchDelete(_)
                     | ConfirmAction::TagDelete(_)
                     | ConfirmAction::RemoveRemote(_)
+                    | ConfirmAction::RemoteBranchDelete { .. }
                     | ConfirmAction::StashDrop(_)
                     | ConfirmAction::ResetHard(_)
                     | ConfirmAction::AbortOperation(_)
@@ -151,7 +163,9 @@ impl ConfirmDialog {
 
     fn severity_icon(&self) -> IconName {
         match &self.action {
-            Some(ConfirmAction::ForcePush) => IconName::AlertTriangle,
+            Some(ConfirmAction::ForcePush | ConfirmAction::RemoteBranchRename { .. }) => {
+                IconName::AlertTriangle
+            }
             Some(ConfirmAction::CloseTab { .. }) => IconName::X,
             Some(_) => IconName::Trash,
             None => IconName::Check,
@@ -160,7 +174,9 @@ impl ConfirmDialog {
 
     fn severity_color(&self) -> Color {
         match &self.action {
-            Some(ConfirmAction::ForcePush) => Color::Warning,
+            Some(ConfirmAction::ForcePush | ConfirmAction::RemoteBranchRename { .. }) => {
+                Color::Warning
+            }
             Some(_) if self.is_destructive() => Color::Error,
             _ => Color::Accent,
         }
@@ -178,6 +194,12 @@ impl ConfirmDialog {
             Some(ConfirmAction::BranchDelete(_)) => t!("confirm.delete_branch"),
             Some(ConfirmAction::TagDelete(_)) => t!("confirm.delete_tag"),
             Some(ConfirmAction::RemoveRemote(_)) => t!("confirm.remove"),
+            Some(ConfirmAction::RemoteBranchDelete { .. }) => {
+                t!("confirm.delete_remote_branch")
+            }
+            Some(ConfirmAction::RemoteBranchRename { .. }) => {
+                t!("confirm.rename_remote_branch")
+            }
             Some(ConfirmAction::StashDrop(_)) => t!("confirm.drop_stash"),
             Some(ConfirmAction::ResetHard(_)) => t!("confirm.reset"),
             Some(ConfirmAction::ResetSoft(_)) => t!("confirm.reset"),
@@ -234,6 +256,27 @@ impl ConfirmDialog {
             ConfirmAction::RemoveRemote(name) => (
                 t!("confirm.title.remove_remote"),
                 t!("confirm.body.remove_remote", remote = name),
+            ),
+            ConfirmAction::RemoteBranchDelete { remote, branch } => (
+                t!("confirm.title.delete_remote_branch"),
+                t!(
+                    "confirm.body.delete_remote_branch",
+                    remote = remote,
+                    branch = branch
+                ),
+            ),
+            ConfirmAction::RemoteBranchRename {
+                remote,
+                old_branch,
+                new_branch,
+            } => (
+                t!("confirm.title.rename_remote_branch"),
+                t!(
+                    "confirm.body.rename_remote_branch",
+                    remote = remote,
+                    old_branch = old_branch,
+                    new_branch = new_branch
+                ),
             ),
             ConfirmAction::ResetHard(target) if target == "HEAD" => (
                 t!("confirm.title.reset_hard"),
@@ -387,6 +430,15 @@ mod tests {
             ConfirmAction::BranchDelete("feature".into()),
             ConfirmAction::TagDelete("v1.0".into()),
             ConfirmAction::RemoveRemote("origin".into()),
+            ConfirmAction::RemoteBranchDelete {
+                remote: "origin".into(),
+                branch: "feature".into(),
+            },
+            ConfirmAction::RemoteBranchRename {
+                remote: "origin".into(),
+                old_branch: "feature".into(),
+                new_branch: "renamed".into(),
+            },
             ConfirmAction::ResetHard("HEAD~1".into()),
             ConfirmAction::ResetSoft("HEAD~1".into()),
             ConfirmAction::ResetMixed("HEAD~1".into()),
@@ -435,6 +487,7 @@ mod tests {
                     | ConfirmAction::BranchDelete(_)
                     | ConfirmAction::TagDelete(_)
                     | ConfirmAction::RemoveRemote(_)
+                    | ConfirmAction::RemoteBranchDelete { .. }
                     | ConfirmAction::StashDrop(_)
                     | ConfirmAction::ResetHard(_)
                     | ConfirmAction::AbortOperation(_)
@@ -442,6 +495,15 @@ mod tests {
             )
         }
         assert!(check_destructive(&ConfirmAction::StashDrop(0)));
+        assert!(check_destructive(&ConfirmAction::RemoteBranchDelete {
+            remote: "origin".into(),
+            branch: "feature".into()
+        }));
+        assert!(!check_destructive(&ConfirmAction::RemoteBranchRename {
+            remote: "origin".into(),
+            old_branch: "feature".into(),
+            new_branch: "renamed".into()
+        }));
         assert!(check_destructive(&ConfirmAction::BranchDelete("x".into())));
         assert!(check_destructive(&ConfirmAction::ResetHard("HEAD".into())));
         assert!(check_destructive(&ConfirmAction::WorktreeRemove(
@@ -464,6 +526,21 @@ mod tests {
             ),
             (Some(ConfirmAction::TagDelete("v".into())), "Delete Tag"),
             (Some(ConfirmAction::RemoveRemote("o".into())), "Remove"),
+            (
+                Some(ConfirmAction::RemoteBranchDelete {
+                    remote: "o".into(),
+                    branch: "f".into(),
+                }),
+                "Delete Remote Branch",
+            ),
+            (
+                Some(ConfirmAction::RemoteBranchRename {
+                    remote: "o".into(),
+                    old_branch: "f".into(),
+                    new_branch: "g".into(),
+                }),
+                "Rename Remote Branch",
+            ),
             (Some(ConfirmAction::StashDrop(0)), "Drop Stash"),
             (Some(ConfirmAction::ResetHard("HEAD".into())), "Reset"),
             (Some(ConfirmAction::ResetSoft("HEAD".into())), "Reset"),
@@ -490,11 +567,21 @@ mod tests {
     fn severity_icon_force_push_is_alert() {
         fn icon_for(action: &ConfirmAction) -> IconName {
             match action {
-                ConfirmAction::ForcePush => IconName::AlertTriangle,
+                ConfirmAction::ForcePush | ConfirmAction::RemoteBranchRename { .. } => {
+                    IconName::AlertTriangle
+                }
                 _ => IconName::Trash,
             }
         }
         assert_eq!(icon_for(&ConfirmAction::ForcePush), IconName::AlertTriangle);
+        assert_eq!(
+            icon_for(&ConfirmAction::RemoteBranchRename {
+                remote: "o".into(),
+                old_branch: "f".into(),
+                new_branch: "g".into()
+            }),
+            IconName::AlertTriangle
+        );
         assert_eq!(icon_for(&ConfirmAction::StashDrop(0)), IconName::Trash);
         assert_eq!(
             icon_for(&ConfirmAction::BranchDelete("x".into())),
@@ -508,7 +595,9 @@ mod tests {
     fn severity_color_force_push_is_warning() {
         fn color_for(action: &ConfirmAction) -> Color {
             match action {
-                ConfirmAction::ForcePush => Color::Warning,
+                ConfirmAction::ForcePush | ConfirmAction::RemoteBranchRename { .. } => {
+                    Color::Warning
+                }
                 a => {
                     if matches!(
                         a,
@@ -518,6 +607,7 @@ mod tests {
                             | ConfirmAction::BranchDelete(_)
                             | ConfirmAction::TagDelete(_)
                             | ConfirmAction::RemoveRemote(_)
+                            | ConfirmAction::RemoteBranchDelete { .. }
                             | ConfirmAction::StashDrop(_)
                             | ConfirmAction::ResetHard(_)
                             | ConfirmAction::AbortOperation(_)
@@ -531,6 +621,14 @@ mod tests {
             }
         }
         assert_eq!(color_for(&ConfirmAction::ForcePush), Color::Warning);
+        assert_eq!(
+            color_for(&ConfirmAction::RemoteBranchRename {
+                remote: "o".into(),
+                old_branch: "f".into(),
+                new_branch: "g".into()
+            }),
+            Color::Warning
+        );
         assert_eq!(color_for(&ConfirmAction::StashDrop(0)), Color::Error);
         assert_eq!(
             color_for(&ConfirmAction::AbortOperation(RepoState::Merge)),
@@ -569,6 +667,27 @@ mod tests {
                 .1
                 .as_ref(),
             "Branch feature is deleted. Commits that are only on it will no longer be on any branch."
+        );
+        assert_eq!(
+            text(ConfirmAction::RemoteBranchDelete {
+                remote: "origin".into(),
+                branch: "feature".into()
+            })
+            .1
+            .as_ref(),
+            "Remote branch feature is deleted from origin. Anyone who fetches afterwards will \
+             no longer see it."
+        );
+        assert_eq!(
+            text(ConfirmAction::RemoteBranchRename {
+                remote: "origin".into(),
+                old_branch: "feature".into(),
+                new_branch: "renamed".into()
+            })
+            .1
+            .as_ref(),
+            "Branch renamed is created on origin, and the old branch feature is deleted. Anyone \
+             who fetches afterwards will no longer see the old name."
         );
     }
 }

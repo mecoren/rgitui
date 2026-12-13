@@ -1491,6 +1491,24 @@ impl Workspace {
             .unwrap_or_default()
     }
 
+    /// The active repository's branch names on `remote`, without the remote
+    /// prefix: what a remote branch rename must not collide with.
+    pub(crate) fn remote_branch_names(&self, remote: &str, cx: &gpui::App) -> Vec<String> {
+        let prefix = format!("{remote}/");
+        self.tabs
+            .get(self.active_tab)
+            .map(|tab| {
+                tab.project
+                    .read(cx)
+                    .branches()
+                    .iter()
+                    .filter(|branch| branch.is_remote)
+                    .filter_map(|branch| branch.name.strip_prefix(&prefix).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The active repository's tag names.
     pub(crate) fn tag_names(&self, cx: &gpui::App) -> Vec<String> {
         self.tabs
