@@ -1,3 +1,4 @@
+mod commit_filter;
 #[cfg(feature = "perf")]
 mod heap_size;
 mod paint;
@@ -14,15 +15,17 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     anchored, canvas, deferred, div, img, linear_color_stop, linear_gradient, point, px,
-    uniform_list, App, Background, BorderStyle, Bounds, ClickEvent, ContentMask, Context,
-    CursorStyle, ElementId, Entity, EventEmitter, FocusHandle, ListSizingBehavior, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ObjectFit, PathBuilder, Pixels, Point, Render, ScrollStrategy,
-    SharedString, Size, UniformListScrollHandle, WeakEntity, Window,
+    uniform_list, AnyElement, App, Background, BorderStyle, Bounds, ClickEvent, ContentMask,
+    Context, CursorStyle, ElementId, Entity, EventEmitter, FocusHandle, ListSizingBehavior,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PathBuilder, Pixels, Point, Render,
+    ScrollStrategy, SharedString, Size, UniformListScrollHandle, WeakEntity, Window,
 };
 use rgitui_git::agents::agent_identity;
 use rgitui_git::{compute_graph, CommitInfo, FileChangeKind, GraphEdge, GraphRow};
 use rgitui_i18n::{key, t};
-use rgitui_settings::{AgentPattern, AppSettings, GraphNodeStyle, GraphStyle, SettingsState};
+use rgitui_settings::{
+    AgentPattern, AppSettings, CommitSearchMode, GraphNodeStyle, GraphStyle, SettingsState,
+};
 use rgitui_theme::{rems_from_px, scaled_px, ActiveTheme, Color, StyledExt};
 use rgitui_ui::{
     AvatarCache, Badge, ButtonSize, CheckState, Checkbox, ContextMenu, ContextMenuItem, EnterFrom,
@@ -30,6 +33,7 @@ use rgitui_ui::{
     Spinner, SpinnerSize, Tooltip,
 };
 
+use crate::commit_filter::{CommitDomain, CommitFilter};
 pub use crate::refs::ref_chips;
 use crate::refs::{ordered_row_refs, render_row_refs, ChipColors};
 
@@ -90,6 +94,9 @@ struct GraphSource {
     commits: Arc<Vec<CommitInfo>>,
     graph_style: GraphStyle,
     author_kind_filter: AuthorKindFilter,
+    /// The author / age / branch filter the list was laid out with, so a
+    /// change to it relayouts even when the commits themselves are unchanged.
+    commit_filter: CommitFilter,
     agent_patterns: Arc<Vec<AgentPattern>>,
     /// [`GraphView::compute_commits_hash`] of the list and style, to recognise
     /// a new list with the same commits and refs.
@@ -98,8 +105,15 @@ struct GraphSource {
 
 impl GraphSource {
     /// Whether the list was laid out with this filter and these patterns.
-    fn same_filter(&self, filter: AuthorKindFilter, agent_patterns: &[AgentPattern]) -> bool {
-        self.author_kind_filter == filter && self.agent_patterns.as_slice() == agent_patterns
+    fn same_filter(
+        &self,
+        filter: AuthorKindFilter,
+        commit_filter: &CommitFilter,
+        agent_patterns: &[AgentPattern],
+    ) -> bool {
+        self.author_kind_filter == filter
+            && &self.commit_filter == commit_filter
+            && self.agent_patterns.as_slice() == agent_patterns
     }
 
     fn is_same_list(
@@ -107,12 +121,41 @@ impl GraphSource {
         commits: &Arc<Vec<CommitInfo>>,
         graph_style: GraphStyle,
         filter: AuthorKindFilter,
+        commit_filter: &CommitFilter,
         agent_patterns: &[AgentPattern],
     ) -> bool {
         Arc::ptr_eq(&self.commits, commits)
             && self.graph_style == graph_style
-            && self.same_filter(filter, agent_patterns)
+            && self.same_filter(filter, commit_filter, agent_patterns)
     }
+}
+
+/// Height of one row in a filter's value list, and the tallest the list grows
+/// before it scrolls.
+const VALUE_ROW_HEIGHT: f32 = 24.;
+const VALUES_LIST_MAX_HEIGHT: f32 = 240.;
+
+fn commit_domain_id(domain: CommitDomain) -> &'static str {
+    match domain {
+        CommitDomain::Author => "author",
+        CommitDomain::Age => "age",
+        CommitDomain::Branch => "branch",
+    }
+}
+
+/// Which of a dimension's two entry points opened its value list: the search
+/// bar's dropdown or the column header's funnel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FilterAnchor {
+    Bar,
+    Header,
+}
+
+/// The value list currently open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OpenFilter {
+    domain: CommitDomain,
+    anchor: FilterAnchor,
 }
 
 /// The text a commit row shows.
@@ -1392,6 +1435,21 @@ pub struct GraphView {
     scroll_handle: UniformListScrollHandle,
     context_menu: Option<ContextMenuState>,
     show_search: bool,
+    /// Author / age / branch values the commit list is narrowed by, applied
+    /// before the graph is laid out.
+    commit_filter: CommitFilter,
+    /// The list as the workspace handed it over, before any filter: what the
+    /// filter's value lists are drawn from.
+    source_commits: Arc<Vec<CommitInfo>>,
+    /// The value list that is open: which dimension, and which of its two
+    /// entry points opened it, so only that one draws the popover.
+    open_commit_filter: Option<OpenFilter>,
+    filter_draft: std::collections::BTreeSet<String>,
+    filter_search: String,
+    filter_editor: Entity<rgitui_ui::TextInput>,
+    /// The filter trigger the pointer is on, so a press there does not count
+    /// as outside the popover it belongs to.
+    hovered_filter: Option<OpenFilter>,
     filter_matches: Vec<usize>,
     filter_match_set_arc: Arc<HashSet<usize>>,
     current_match: usize,
@@ -1477,6 +1535,22 @@ impl GraphView {
             ti
         });
 
+        let filter_editor = cx.new(|cx| {
+            let mut ti = rgitui_ui::TextInput::new(cx);
+            ti.set_placeholder_message(key!("graph.filter.values_placeholder"));
+            ti.set_compact(true);
+            ti.set_clear_on_escape(true);
+            ti.set_clearable(true);
+            ti
+        });
+        cx.subscribe(&filter_editor, |this: &mut Self, _, event, cx| {
+            if let rgitui_ui::TextInputEvent::Changed(text) = event {
+                this.filter_search = text.to_string();
+                cx.notify();
+            }
+        })
+        .detach();
+
         cx.subscribe(
             &search_editor,
             |this: &mut Self, _, event: &rgitui_ui::TextInputEvent, cx| match event {
@@ -1505,6 +1579,13 @@ impl GraphView {
             scroll_handle: UniformListScrollHandle::new(),
             context_menu: None,
             show_search: false,
+            commit_filter: CommitFilter::default(),
+            source_commits: Arc::new(Vec::new()),
+            open_commit_filter: None,
+            filter_draft: std::collections::BTreeSet::new(),
+            filter_search: String::new(),
+            filter_editor,
+            hovered_filter: None,
             filter_matches: Vec::new(),
             filter_match_set_arc: Arc::new(HashSet::new()),
             current_match: 0,
@@ -1624,10 +1705,18 @@ impl GraphView {
         let settings = cx.global::<SettingsState>().settings();
         let graph_style = settings.graph_style;
         let filter = self.author_kind_filter;
+        let commit_filter = self.commit_filter.clone();
+        self.source_commits = commits.clone();
         // The same list handed over again, which most refreshes do, is settled
         // without looking at its contents.
         if self.graph_source.as_ref().is_some_and(|source| {
-            source.is_same_list(&commits, graph_style, filter, &settings.agent_patterns)
+            source.is_same_list(
+                &commits,
+                graph_style,
+                filter,
+                &commit_filter,
+                &settings.agent_patterns,
+            )
         }) {
             return;
         }
@@ -1640,12 +1729,13 @@ impl GraphView {
         // A new list with the same commits and refs lays out the same.
         let new_hash = Self::compute_commits_hash(&commits, &graph_style);
         let unchanged = self.graph_source.as_ref().is_some_and(|source| {
-            source.hash == new_hash && source.same_filter(filter, &agent_patterns)
+            source.hash == new_hash && source.same_filter(filter, &commit_filter, &agent_patterns)
         });
         self.graph_source = Some(GraphSource {
             commits: commits.clone(),
             graph_style,
             author_kind_filter: filter,
+            commit_filter: commit_filter.clone(),
             agent_patterns: agent_patterns.clone(),
             hash: new_hash,
         });
@@ -1666,11 +1756,17 @@ impl GraphView {
         // Lay out on the background executor. Replacing the previous task
         // cancels a layout of a list this one supersedes.
         self.layout_task = Some(cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+            let now = chrono::Utc::now().timestamp();
             let (commits_for_apply, graph_rows, row_text) = cx
                 .background_executor()
                 .spawn(async move {
+                    let filtered = Arc::new(crate::commit_filter::filtered_commits(
+                        &commits,
+                        &commit_filter,
+                        now,
+                    ));
                     let (shown, row_text) =
-                        filter_by_author_kind(&commits, filter, &agent_patterns);
+                        filter_by_author_kind(&filtered, filter, &agent_patterns);
                     let graph_rows = compute_graph(&shown);
                     (shown, graph_rows, row_text)
                 })
@@ -1738,6 +1834,16 @@ impl GraphView {
 
                 if this.show_search && !this.search_editor.read(cx).is_empty() {
                     this.update_search_filter(cx);
+                }
+
+                // A filter that matches nothing in the loaded window may still
+                // match older history; ask for the next page the way the
+                // highlight search does, bounded by the same "all loaded" flag.
+                if this.commits.is_empty()
+                    && !this.all_commits_loaded
+                    && !this.commit_filter.is_empty()
+                {
+                    cx.emit(GraphViewEvent::LoadMoreCommits);
                 }
 
                 // Check if a pending scroll target has just been loaded. A found
@@ -2430,9 +2536,22 @@ impl GraphView {
         self.run_search(false, cx);
     }
 
-    /// Searches the loaded commits for the query on the background executor,
-    /// since a long history makes the scan too slow for the UI thread.
+    /// Applies the search box: with the default setting the text narrows the
+    /// list (and the graph is laid out over what is left); with the highlight
+    /// setting it marks the matches in place and leaves the list alone.
     fn run_search(&mut self, jump_to_first: bool, cx: &mut Context<Self>) {
+        if cx.global::<SettingsState>().settings().commit_search_mode == CommitSearchMode::Filter {
+            let text = self.search_editor.read(cx).text().to_string();
+            if self.commit_filter.text != text {
+                self.commit_filter.text = text;
+                self.filter_matches.clear();
+                self.current_match = 0;
+                self.filter_match_set_arc = Arc::new(HashSet::new());
+                self.apply_commit_filter(cx);
+            }
+            return;
+        }
+
         if self.search_editor.read(cx).is_empty() {
             self.search_task = None;
             self.filter_matches.clear();
@@ -2518,6 +2637,474 @@ impl GraphView {
             self.scroll_handle
                 .scroll_to_item(list_index, ScrollStrategy::Top);
         }
+    }
+
+    /// Whether any author / age / branch value is selected.
+    pub fn commit_filter_active(&self) -> bool {
+        !self.commit_filter.is_empty()
+    }
+
+    /// Re-lay the graph out with the current filter, from the unfiltered list.
+    fn apply_commit_filter(&mut self, cx: &mut Context<Self>) {
+        let commits = self.source_commits.clone();
+        self.set_commits(commits, cx);
+        cx.notify();
+    }
+
+    /// The name an author email was seen with, for the filter's value list.
+    fn author_label(&self, email: &str) -> SharedString {
+        self.source_commits
+            .iter()
+            .find(|commit| commit.author.email == email)
+            .map(|commit| commit.author.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| email.to_string())
+            .into()
+    }
+
+    /// What a filter's value list calls one of its values.
+    fn filter_value_label(&self, domain: CommitDomain, id: &str) -> SharedString {
+        match (domain, id) {
+            (CommitDomain::Author, email) => self.author_label(email),
+            (CommitDomain::Age, "today") => t!("graph.filter.age.today"),
+            (CommitDomain::Age, "week") => t!("graph.filter.age.week"),
+            (CommitDomain::Age, "month") => t!("graph.filter.age.month"),
+            (CommitDomain::Age, "quarter") => t!("graph.filter.age.quarter"),
+            (CommitDomain::Age, "older") => t!("graph.filter.age.older"),
+            (CommitDomain::Age, _) => t!("graph.filter.age.unknown"),
+            (CommitDomain::Branch, name) => SharedString::from(name.to_string()),
+        }
+    }
+
+    fn open_filter_values(
+        &mut self,
+        domain: CommitDomain,
+        anchor: FilterAnchor,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_commit_filter = Some(OpenFilter { domain, anchor });
+        self.filter_draft = self.commit_filter.values_of(domain).clone();
+        self.filter_search.clear();
+        self.filter_editor
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        cx.notify();
+    }
+
+    fn close_filter_values(&mut self, cx: &mut Context<Self>) {
+        self.open_commit_filter = None;
+        self.filter_draft.clear();
+        cx.notify();
+    }
+
+    fn toggle_filter_draft(&mut self, domain: CommitDomain, id: &str, cx: &mut Context<Self>) {
+        if self.open_commit_filter.map(|open| open.domain) != Some(domain) {
+            return;
+        }
+        if !self.filter_draft.remove(id) {
+            self.filter_draft.insert(id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// Keep the draft as the dimension's filter; an empty draft clears it
+    /// rather than filtering everything out.
+    fn apply_filter_values(&mut self, cx: &mut Context<Self>) {
+        let Some(OpenFilter { domain, .. }) = self.open_commit_filter else {
+            return;
+        };
+        let draft = std::mem::take(&mut self.filter_draft);
+        *self.commit_filter.set(domain) = draft;
+        self.open_commit_filter = None;
+        self.apply_commit_filter(cx);
+    }
+
+    fn clear_filter_values(&mut self, cx: &mut Context<Self>) {
+        let Some(OpenFilter { domain, .. }) = self.open_commit_filter else {
+            return;
+        };
+        self.commit_filter.set(domain).clear();
+        self.filter_draft.clear();
+        self.open_commit_filter = None;
+        self.apply_commit_filter(cx);
+    }
+
+    fn clear_all_commit_filters(&mut self, cx: &mut Context<Self>) {
+        if self.commit_filter.is_empty() {
+            return;
+        }
+        self.commit_filter = CommitFilter::default();
+        self.filter_draft.clear();
+        self.open_commit_filter = None;
+        // The search box's text is part of the filter while searching by
+        // filtering, so clearing the filters has to empty the box too or the
+        // next keystroke would put the old text straight back.
+        self.search_editor
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.apply_commit_filter(cx);
+    }
+
+    /// Switch what the search box does, and re-apply it under the new rule.
+    fn set_commit_search_mode(&mut self, mode: CommitSearchMode, cx: &mut Context<Self>) {
+        cx.update_global::<SettingsState, _>(|state, _| {
+            if state.settings().commit_search_mode == mode {
+                return;
+            }
+            state.settings_mut().commit_search_mode = mode;
+            if let Err(error) = state.save() {
+                log::warn!("Failed to save the commit search mode: {error}");
+            }
+        });
+
+        match mode {
+            CommitSearchMode::Filter => {
+                let text = self.search_editor.read(cx).text().to_string();
+                if self.commit_filter.text != text {
+                    self.commit_filter.text = text;
+                    self.filter_matches.clear();
+                    self.current_match = 0;
+                    self.filter_match_set_arc = Arc::new(HashSet::new());
+                    self.apply_commit_filter(cx);
+                }
+            }
+            CommitSearchMode::Highlight => {
+                if !self.commit_filter.text.is_empty() {
+                    self.commit_filter.text.clear();
+                    self.apply_commit_filter(cx);
+                }
+                if self.show_search && !self.search_editor.read(cx).is_empty() {
+                    self.update_search_filter(cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// A press outside the value popover closes it, unless it lands on the
+    /// trigger that opened it and will toggle it itself.
+    fn dismiss_filter_popover(&mut self, cx: &mut Context<Self>) {
+        if self.open_commit_filter.is_some() && self.open_commit_filter != self.hovered_filter {
+            self.open_commit_filter = None;
+            self.filter_draft.clear();
+            cx.notify();
+        }
+    }
+
+    /// One of the search bar's filter dropdowns: its name, a chevron, and the
+    /// value list it opens.
+    fn render_commit_filter_trigger(
+        &self,
+        domain: CommitDomain,
+        label: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = cx.colors().clone();
+        let hover = colors.ghost_element_hover;
+        let active_bg = colors.ghost_element_active;
+        let selected = self.commit_filter.values_of(domain);
+        let active = !selected.is_empty();
+        let this_open = OpenFilter {
+            domain,
+            anchor: FilterAnchor::Bar,
+        };
+        let open = self.open_commit_filter == Some(this_open);
+        let count = selected.len();
+
+        div()
+            .id(ElementId::Name(
+                format!("graph-filter-{}", commit_domain_id(domain)).into(),
+            ))
+            .relative()
+            .h_flex()
+            .gap(px(2.))
+            .h(px(22.))
+            .px(px(6.))
+            .rounded_small()
+            .cursor_pointer()
+            .hover(move |el| el.bg(hover))
+            .active(move |el| el.bg(active_bg))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, _| {
+                if *hovered {
+                    this.hovered_filter = Some(this_open);
+                } else if this.hovered_filter == Some(this_open) {
+                    this.hovered_filter = None;
+                }
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if this.open_commit_filter == Some(this_open) {
+                    this.close_filter_values(cx);
+                } else {
+                    this.open_filter_values(domain, FilterAnchor::Bar, cx);
+                }
+            }))
+            .child(Label::new(label).size(LabelSize::XSmall).color(if active {
+                Color::Accent
+            } else {
+                Color::Muted
+            }))
+            .when(active, |el| {
+                el.child(
+                    Label::new(SharedString::from(count.to_string()))
+                        .size(LabelSize::XSmall)
+                        .color(Color::Accent),
+                )
+            })
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .when(open, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(gpui::relative(1.))
+                        .left_0()
+                        .child(deferred(
+                            anchored()
+                                .anchor(gpui::Anchor::TopLeft)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(
+                                    div()
+                                        .pt(px(4.))
+                                        .child(self.render_filter_popover(domain, window, cx)),
+                                ),
+                        )),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// A column header's funnel: the same value list, opened from the column
+    /// it belongs to.
+    fn render_commit_filter_funnel(
+        &self,
+        domain: CommitDomain,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = cx.colors().clone();
+        let hover = colors.ghost_element_hover;
+        let active_bg = colors.ghost_element_active;
+        let active = !self.commit_filter.values_of(domain).is_empty();
+        let this_open = OpenFilter {
+            domain,
+            anchor: FilterAnchor::Header,
+        };
+        let open = self.open_commit_filter == Some(this_open);
+
+        div()
+            .id(ElementId::Name(
+                format!("graph-filter-funnel-{}", commit_domain_id(domain)).into(),
+            ))
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(18.))
+            .h(px(18.))
+            .rounded_small()
+            .cursor_pointer()
+            .hover(move |el| el.bg(hover))
+            .active(move |el| el.bg(active_bg))
+            .tooltip(Tooltip::text(t!("graph.filter.filter")))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, _| {
+                if *hovered {
+                    this.hovered_filter = Some(this_open);
+                } else if this.hovered_filter == Some(this_open) {
+                    this.hovered_filter = None;
+                }
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if this.open_commit_filter == Some(this_open) {
+                    this.close_filter_values(cx);
+                } else {
+                    this.open_filter_values(domain, FilterAnchor::Header, cx);
+                }
+            }))
+            .child(
+                Icon::new(IconName::Filter)
+                    .size(IconSize::XSmall)
+                    .color(if active { Color::Accent } else { Color::Muted }),
+            )
+            .when(open, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(gpui::relative(1.))
+                        .right_0()
+                        .child(deferred(
+                            anchored()
+                                .anchor(gpui::Anchor::TopRight)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(
+                                    div()
+                                        .pt(px(4.))
+                                        .child(self.render_filter_popover(domain, window, cx)),
+                                ),
+                        )),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The value list of one dimension: a search field, the values with their
+    /// counts, and the buttons that keep or drop the choice.
+    fn render_filter_popover(
+        &self,
+        domain: CommitDomain,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let colors = cx.colors().clone();
+        let hover = colors.ghost_element_hover;
+        let rule = colors.border_variant;
+        let now = chrono::Utc::now().timestamp();
+        let values =
+            crate::commit_filter::values(&self.source_commits, domain, now, &self.filter_draft);
+        let needle = self.filter_search.trim().to_lowercase();
+
+        let rows: Vec<AnyElement> = values
+            .into_iter()
+            .filter(|value| {
+                needle.is_empty()
+                    || self
+                        .filter_value_label(domain, &value.id)
+                        .to_lowercase()
+                        .contains(&needle)
+            })
+            .enumerate()
+            .map(|(index, value)| {
+                let checked = self.filter_draft.contains(&value.id);
+                let value_id = value.id.clone();
+                div()
+                    .id(ElementId::NamedInteger(
+                        format!("graph-filter-value-{}", commit_domain_id(domain)).into(),
+                        index as u64,
+                    ))
+                    .h_flex()
+                    .w_full()
+                    .h(px(VALUE_ROW_HEIGHT))
+                    .px_1()
+                    .gap_2()
+                    .rounded_small()
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_filter_draft(domain, &value_id, cx);
+                    }))
+                    .child(Checkbox::new(
+                        ElementId::NamedInteger(
+                            format!("graph-filter-check-{}", commit_domain_id(domain)).into(),
+                            index as u64,
+                        ),
+                        if checked {
+                            CheckState::Checked
+                        } else {
+                            CheckState::Unchecked
+                        },
+                    ))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(self.filter_value_label(domain, &value.id))
+                                .size(LabelSize::XSmall)
+                                .truncate(),
+                        ),
+                    )
+                    .child(
+                        Label::new(SharedString::from(value.count.to_string()))
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        // The list gets a definite height: `overflow_y_scroll` only scrolls an
+        // element whose own box is bounded, and a long value list would
+        // otherwise push the footer out of the popover. Few values keep a short
+        // list rather than a fixed one.
+        let list_height = (rows.len() as f32 * VALUE_ROW_HEIGHT).min(VALUES_LIST_MAX_HEIGHT);
+        let list: AnyElement = if rows.is_empty() {
+            div()
+                .px_1()
+                .py_2()
+                .child(
+                    Label::new(t!("graph.filter.empty"))
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .child(rgitui_ui::scrollable(
+                    format!("graph-filter-scroll-{}", commit_domain_id(domain)),
+                    div()
+                        .id(format!("graph-filter-values-{}", commit_domain_id(domain)))
+                        .v_flex()
+                        .w_full()
+                        .h(px(list_height))
+                        .children(rows),
+                ))
+                .into_any_element()
+        };
+
+        div()
+            .id(format!("graph-filter-popover-{}", commit_domain_id(domain)))
+            .occlude()
+            .relative()
+            .v_flex()
+            .gap_1()
+            .p_2()
+            .w(px(268.))
+            .elevation_2(cx)
+            .on_mouse_down(
+                MouseButton::Left,
+                |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                    cx.stop_propagation();
+                },
+            )
+            .on_mouse_move(|_: &MouseMoveEvent, _: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.dismiss_filter_popover(cx);
+            }))
+            .child(
+                Label::new(match domain {
+                    CommitDomain::Author => t!("graph.filter.author"),
+                    CommitDomain::Age => t!("graph.filter.date"),
+                    CommitDomain::Branch => t!("graph.filter.branch"),
+                })
+                .size(LabelSize::Small),
+            )
+            .child(self.filter_editor.clone())
+            .child(list)
+            .child(
+                div()
+                    .h_flex()
+                    .justify_end()
+                    .gap_1()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(rule)
+                    .child(
+                        rgitui_ui::Button::new("graph-filter-clear", t!("common.clear"))
+                            .size(ButtonSize::Compact)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.clear_filter_values(cx)
+                            })),
+                    )
+                    .child(
+                        rgitui_ui::Button::new("graph-filter-apply", t!("graph.filter.apply"))
+                            .size(ButtonSize::Compact)
+                            .style(rgitui_ui::ButtonStyle::Primary)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.apply_filter_values(cx)
+                            })),
+                    ),
+            )
     }
 
     /// Jump to first match after updating the search filter.
@@ -3003,6 +3590,8 @@ impl Render for GraphView {
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
+                    .child(div().flex_1())
+                    .child(self.render_commit_filter_funnel(CommitDomain::Author, window, cx))
                     .child(
                         column_resize_handle("author-resize-handle", resize_line)
                             .on_drag(AuthorColumnResize, |val, _, _, cx| {
@@ -3032,6 +3621,8 @@ impl Render for GraphView {
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
+                    .child(div().flex_1())
+                    .child(self.render_commit_filter_funnel(CommitDomain::Age, window, cx))
                     .child(
                         column_resize_handle("date-resize-handle", resize_line)
                             .on_drag(DateColumnResize, |val, _, _, cx| {
@@ -3889,8 +4480,14 @@ impl Render for GraphView {
 
         // Search bar (shown when search is active)
         if self.show_search {
-            let no_matches =
-                !self.search_editor.read(cx).is_empty() && self.filter_matches.is_empty();
+            // In filter mode the list itself says whether anything matched, so
+            // the count, the no-match warning and the match navigation (all of
+            // which belong to highlighting) are not drawn.
+            let filtering = cx.global::<SettingsState>().settings().commit_search_mode
+                == CommitSearchMode::Filter;
+            let no_matches = !filtering
+                && !self.search_editor.read(cx).is_empty()
+                && self.filter_matches.is_empty();
             let match_count_text: SharedString = if self.search_editor.read(cx).is_empty() {
                 String::new().into()
             } else if no_matches {
@@ -3933,37 +4530,67 @@ impl Render for GraphView {
                         .color(Color::Muted),
                 )
                 .child(div().flex_1().child(self.search_editor.clone()))
-                .child(
-                    Label::new(match_count_text)
-                        .size(LabelSize::Small)
-                        .color(match_count_color),
-                )
-                .child(
-                    IconButton::new("search-prev", IconName::ChevronUp)
+                .child(self.render_commit_filter_trigger(
+                    CommitDomain::Branch,
+                    t!("graph.filter.branch"),
+                    window,
+                    cx,
+                ))
+                .child(self.render_commit_filter_trigger(
+                    CommitDomain::Author,
+                    t!("graph.filter.author"),
+                    window,
+                    cx,
+                ))
+                .child(self.render_commit_filter_trigger(
+                    CommitDomain::Age,
+                    t!("graph.filter.date"),
+                    window,
+                    cx,
+                ))
+                .children((!self.commit_filter.is_empty()).then(|| {
+                    IconButton::new("graph-filter-clear-all", IconName::XCircle)
                         .size(ButtonSize::Compact)
-                        .disabled(!has_matches)
-                        .tooltip(t!("graph.search.previous"))
-                        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                            view_prev
-                                .update(cx, |this: &mut GraphView, cx| {
-                                    this.jump_to_prev_match(cx);
-                                })
-                                .ok();
-                        }),
-                )
-                .child(
-                    IconButton::new("search-next", IconName::ChevronDown)
-                        .size(ButtonSize::Compact)
-                        .disabled(!has_matches)
-                        .tooltip(t!("graph.search.next"))
-                        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                            view_next
-                                .update(cx, |this: &mut GraphView, cx| {
-                                    this.jump_to_next_match(cx);
-                                })
-                                .ok();
-                        }),
-                );
+                        .tooltip(t!("graph.filter.clear"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.clear_all_commit_filters(cx);
+                        }))
+                }))
+                .when(!filtering, |el| {
+                    el.child(
+                        Label::new(match_count_text)
+                            .size(LabelSize::Small)
+                            .color(match_count_color),
+                    )
+                })
+                .when(!filtering, |el| {
+                    el.child(
+                        IconButton::new("search-prev", IconName::ChevronUp)
+                            .size(ButtonSize::Compact)
+                            .disabled(!has_matches)
+                            .tooltip(t!("graph.search.previous"))
+                            .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                view_prev
+                                    .update(cx, |this: &mut GraphView, cx| {
+                                        this.jump_to_prev_match(cx);
+                                    })
+                                    .ok();
+                            }),
+                    )
+                    .child(
+                        IconButton::new("search-next", IconName::ChevronDown)
+                            .size(ButtonSize::Compact)
+                            .disabled(!has_matches)
+                            .tooltip(t!("graph.search.next"))
+                            .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                view_next
+                                    .update(cx, |this: &mut GraphView, cx| {
+                                        this.jump_to_next_match(cx);
+                                    })
+                                    .ok();
+                            }),
+                    )
+                });
 
             container = container.child(search_bar);
         }
@@ -4084,6 +4711,7 @@ impl Render for GraphView {
             let view_avatars = cx.weak_entity();
             let view_graph_lanes = cx.weak_entity();
             let view_ref_badges = cx.weak_entity();
+            let view_search_mode = cx.weak_entity();
 
             let sha_length_label: SharedString = match self.sha_display_length {
                 0 => t!("graph.display.sha_short"),
@@ -4111,6 +4739,12 @@ impl Render for GraphView {
                 CheckState::Unchecked
             };
             let absolute_dates_state = if self.show_absolute_dates {
+                CheckState::Checked
+            } else {
+                CheckState::Unchecked
+            };
+            let search_mode = cx.global::<SettingsState>().settings().commit_search_mode;
+            let highlight_state = if search_mode == CommitSearchMode::Highlight {
                 CheckState::Checked
             } else {
                 CheckState::Unchecked
@@ -4341,6 +4975,35 @@ impl Render for GraphView {
                         .child(Checkbox::new("cb-absolute-dates", absolute_dates_state))
                         .child(
                             Label::new(t!("graph.display.absolute_dates")).size(LabelSize::Small),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("toggle-search-highlight")
+                        .h_flex()
+                        .w_full()
+                        .h(rems_from_px(28.))
+                        .px(px(10.))
+                        .gap(px(8.))
+                        .items_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .rounded_small()
+                        .hover(move |s| s.bg(popover_hover))
+                        .active(move |s| s.bg(popover_active))
+                        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            let next = match search_mode {
+                                CommitSearchMode::Filter => CommitSearchMode::Highlight,
+                                CommitSearchMode::Highlight => CommitSearchMode::Filter,
+                            };
+                            view_search_mode
+                                .update(cx, |this: &mut GraphView, cx| {
+                                    this.set_commit_search_mode(next, cx);
+                                })
+                                .ok();
+                        })
+                        .child(Checkbox::new("cb-search-highlight", highlight_state))
+                        .child(
+                            Label::new(t!("graph.display.search_highlight")).size(LabelSize::Small),
                         ),
                 )
                 .child(

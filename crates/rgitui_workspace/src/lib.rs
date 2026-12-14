@@ -7,6 +7,7 @@ mod blame_view;
 mod branch_dialog;
 mod stashes_panel;
 
+mod branch_filter;
 mod branch_health_panel;
 mod cache;
 mod command_palette;

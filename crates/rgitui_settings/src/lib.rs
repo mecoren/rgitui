@@ -341,6 +341,18 @@ pub enum GraphNodeStyle {
     Dots,
 }
 
+/// What the commit list's search box does with the commits it does not
+/// match: hide them, or leave them in place and highlight the matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitSearchMode {
+    /// Keep only the matching commits, redrawing the graph over them.
+    #[default]
+    Filter,
+    /// Keep every commit and highlight the matches, jumping between them.
+    Highlight,
+}
+
 /// How often the application should automatically fetch from remotes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -525,6 +537,10 @@ pub struct AppSettings {
     pub graph_style: GraphStyle,
     #[serde(default)]
     pub graph_node_style: GraphNodeStyle,
+    /// Whether the commit list's search box filters the list or highlights
+    /// matches in place.
+    #[serde(default)]
+    pub commit_search_mode: CommitSearchMode,
     #[serde(default = "default_show_subject_column")]
     pub show_subject_column: bool,
     #[serde(default = "default_author_column_width")]
@@ -1490,6 +1506,7 @@ impl Default for AppSettings {
             legacy_diff_wrap_lines: None,
             graph_style: GraphStyle::default(),
             graph_node_style: GraphNodeStyle::default(),
+            commit_search_mode: CommitSearchMode::default(),
             show_subject_column: default_show_subject_column(),
             author_column_width: default_author_column_width(),
             date_column_width: default_date_column_width(),
@@ -2874,6 +2891,15 @@ mod tests {
             load_warnings: Vec::new(),
             secrets: SecretCache::default(),
         }
+    }
+
+    /// Settings written before the search mode existed open with the
+    /// default, which filters: highlighting stays an opt-in.
+    #[test]
+    fn an_older_settings_file_filters_commit_searches() {
+        let settings: AppSettings =
+            serde_json::from_str(r#"{"theme": "dark"}"#).expect("settings parse");
+        assert_eq!(settings.commit_search_mode, CommitSearchMode::Filter);
     }
 
     // ── Credentials ───────────────────────────────────────────────
