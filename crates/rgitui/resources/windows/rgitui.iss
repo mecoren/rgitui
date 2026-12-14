@@ -52,10 +52,23 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+; The in-app updater exits before Setup starts, so Setup never closes that
+; copy and /RESTARTAPPLICATIONS has nothing to bring back. The app passes
+; /RESTARTAPP=1 and Setup starts the freshly installed build itself.
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: RestartAfterInstall
 
 [Code]
 const
   EnvironmentKey = 'Environment';
+
+function RestartAfterInstall: Boolean;
+begin
+  // Builds before the /RESTARTAPP flag existed still start the installer from
+  // the update temp directory, so the directory is enough to recognise an
+  // in-app update launched by one of them.
+  Result := (ExpandConstant('{param:RESTARTAPP|0}') = '1')
+    or (Uppercase(ExtractFileName(ExpandConstant('{src}'))) = 'RGITUI-UPDATE');
+end;
 
 procedure AddToPath(Dir: String);
 var

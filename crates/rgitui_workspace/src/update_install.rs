@@ -95,11 +95,17 @@ pub(crate) fn percent(downloaded: u64, total: u64) -> Option<u8> {
 }
 
 /// Flags for the Inno Setup installer (`crates/rgitui/resources/windows/rgitui.iss`):
-/// install without a wizard, close the running app through Restart Manager, and
-/// start it again once the files are in place.
+/// install without a wizard, close any other running copy through Restart
+/// Manager, and ask the script to start the new build once the files are in
+/// place.
+///
+/// `/RESTARTAPPLICATIONS` is deliberately not used: it only restarts the
+/// applications Setup closed itself, and this app exits before Setup starts, so
+/// there is nothing for it to restart. The script reads `/RESTARTAPP=1` and
+/// launches `{app}\rgitui.exe` from its `[Run]` section instead.
 #[cfg(target_os = "windows")]
 pub(crate) fn installer_arguments() -> [&'static str; 3] {
-    ["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"]
+    ["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPP=1"]
 }
 
 /// Start the downloaded installer. The caller quits afterwards so the installer
@@ -184,10 +190,10 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn the_installer_closes_and_restarts_the_running_app() {
+    fn the_installer_is_asked_to_start_the_new_build() {
         assert_eq!(
             installer_arguments(),
-            ["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"]
+            ["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPP=1"]
         );
     }
 }

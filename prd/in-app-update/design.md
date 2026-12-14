@@ -23,7 +23,7 @@
 | HTTP | `ureq` + 后台线程 | gpui `HttpClient` + `AsyncApp` 任务 | 不新增依赖，下载任务跟随后台执行器 |
 | 校验 | Release 附 `.sha256` | 只校验字节数 | 本仓库 `release.yml` 不发布校验文件，本期不改发布链路 |
 | 下载入口 | 设置页 | 关于页 + 顶部横幅 | 两个入口都要在应用内完成 |
-| 安装 | NSIS 静默 + `runas` | Inno Setup `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS` | 本仓库用 Inno Setup（`rgitui.iss`），默认按用户安装，无需提权 |
+| 安装 | NSIS 静默 + `runas` | Inno Setup `/SILENT /CLOSEAPPLICATIONS /RESTARTAPP=1` | 本仓库用 Inno Setup（`rgitui.iss`），默认按用户安装，无需提权 |
 | macOS | 辅助脚本替换 `.app` | 只下载并打开 DMG | 用户选择：仅 Windows 做完整安装 |
 
 ## 2. 总体结构
@@ -127,7 +127,7 @@ InstallUpdate,
 ### 4.2 安装 `Workspace::install_update_and_restart`
 
 - 仅 `Ready` 且文件存在时执行，否则 `Failed(Write)`。
-- Windows：`Command::new(setup.exe).args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])`，spawn 成功后 `cx.quit()`。`/CLOSEAPPLICATIONS` 由 Inno Setup 的 Restart Manager 关闭仍在运行的 rgitui，`/RESTARTAPPLICATIONS` 在安装完成后重新拉起。
+- Windows：`Command::new(setup.exe).args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPP=1"])`，spawn 成功后 `cx.quit()`。`/CLOSEAPPLICATIONS` 由 Inno Setup 的 Restart Manager 关闭其他仍在运行的 rgitui；重启由安装脚本负责——应用先退出，Setup 启动时已经没有它关闭过的进程，`/RESTARTAPPLICATIONS` 因此不会拉起任何东西，所以脚本在 `[Run]` 里按 `/RESTARTAPP=1` 启动新装的 `{app}\rgitui.exe`。
 - macOS / Linux：不退出应用，打开下载文件或所在文件夹，由用户自行安装。
 - 启动失败 → `Failed(Write)`，保留文件并允许重试。
 
@@ -216,5 +216,5 @@ InstallUpdate,
 
 1. 构造一个比当前版本高的 Release（或临时把下载地址指向测试资产），点击「下载更新」看进度。
 2. 关闭设置窗口，确认横幅继续显示进度。
-3. 点击「安装并重启」，确认应用退出、安装完成、版本更新。
+3. 点击「安装并重启」，确认应用退出、安装完成、新版本自动启动且「关于」页版本号已更新。
 4. 断网重试，确认提示与重试可用。
