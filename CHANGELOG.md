@@ -1,5 +1,32 @@
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-14
+
+A filtering release. The two lists that show history — the branch table in the
+right panel and the commit graph — can now be narrowed in place: search by
+text, filter by the values a column holds, and the graph redraws over what is
+left.
+
+### Added
+
+- **Filter the branch table by what it shows.** The right panel's branch view
+  (`Alt+7`) gains a search bar in the shape of a Git log's: a text-or-hash
+  field with regex and case toggles, branch / user / date / path filters, and a
+  sort control that cycles ascending, descending and off. Each column header
+  carries a funnel that lists the values that column holds with their counts;
+  several values in one column are an OR, columns combine as an AND, and a
+  value that no longer appears stays listed so it can be switched off. Columns
+  give way as the panel narrows — the author first, the branch name last.
+- **Filter the commit list while typing.** The commit graph's search box
+  (`Ctrl/Cmd+F`) now narrows the list instead of only highlighting it. Its
+  search bar offers branch, user and date dropdowns, and the author and date
+  headers carry the same value filters; branch values keep the commits
+  reachable from that branch in the loaded history. The graph is laid out over
+  what is left, so filtering never leaves broken lanes. *Graph display →
+  Highlight matches instead of filtering* restores the older
+  highlight-and-jump behaviour.
+
+
 ## [0.6.4] - 2026-12-13
 
 A find and file-management release. The diff can be searched in place,
