@@ -11,6 +11,10 @@ use std::sync::{Arc, Mutex};
 /// How many lines to keep. Git reuses the same few phase lines, so this holds
 /// a whole fetch and then some.
 const KEPT_LINES: usize = 24;
+/// How many recent raw lines to keep for the expandable live output. Updates
+/// that overwrite a phase line are included, so the expanded view shows the
+/// stream as git reported it.
+const HISTORY_LINES: usize = 200;
 /// A single line is cut to this many characters: progress lines are short, and
 /// one very long line should not grow a row without bound.
 const LINE_CHARS: usize = 200;
@@ -32,6 +36,9 @@ pub struct NetworkProgress {
 struct ProgressLog {
     /// `(phase, line)`, oldest first.
     lines: VecDeque<(String, String)>,
+    /// Every cleaned line git reported, oldest first, bounded to
+    /// [`HISTORY_LINES`].
+    history: VecDeque<String>,
 }
 
 impl NetworkProgress {
@@ -48,6 +55,55 @@ impl NetworkProgress {
         log.lines.iter().map(|(_, line)| line.clone()).collect()
     }
 
+    /// The newest lines git reported, oldest first, up to `limit`. Unlike
+    /// [`Self::lines`], progress updates that replaced an earlier line of the
+    /// same phase are kept, for an expanded live-output view.
+    pub fn recent_lines(&self, limit: usize) -> Vec<String> {
+        let log = self
+            .log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let skip = log.history.len().saturating_sub(limit);
+        log.history.iter().skip(skip).cloned().collect()
+    }
+
+    /// How far the operation has got as a fraction from 0 to 1, as far as git's
+    /// reported percentages tell; `None` before the first percentage arrives.
+    ///
+    /// Git reports each phase (`Receiving objects`, `Resolving deltas`, …) as
+    /// its own 0–100% bar, so the phases are placed end to end in the order git
+    /// runs them and the latest value per phase is used.
+    pub fn fraction(&self) -> Option<f32> {
+        let log = self
+            .log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut overall: Option<f32> = None;
+        for (_, line) in &log.lines {
+            let Some(percent) = percent_of(line) else {
+                continue;
+            };
+            let (start, end) = phase_span(line);
+            let value = start + (end - start) * (f32::from(percent) / 100.0);
+            overall = Some(match overall {
+                Some(current) => current.max(value),
+                None => value,
+            });
+        }
+        overall.map(|fraction| fraction.clamp(0.0, 1.0))
+    }
+
+    /// Empties the log, for an operation started over after a dropped
+    /// connection.
+    pub fn clear(&self) {
+        let mut log = self
+            .log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        log.lines.clear();
+        log.history.clear();
+    }
+
     /// Records one line of git's stderr. Called from the thread running git.
     pub fn push(&self, line: &str) {
         let line = clean_line(line);
@@ -59,6 +115,10 @@ impl NetworkProgress {
             .log
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        log.history.push_back(line.clone());
+        if log.history.len() > HISTORY_LINES {
+            log.history.pop_front();
+        }
         if let Some((_, existing)) = log.lines.iter_mut().find(|(known, _)| *known == phase) {
             *existing = line;
             return;
@@ -104,6 +164,40 @@ fn phase_of(line: &str) -> String {
     }
 }
 
+/// The percentage a progress line reports, when it has one.
+fn percent_of(line: &str) -> Option<u8> {
+    let percent_pos = line.find('%')?;
+    let before = &line[..percent_pos];
+    let digits_start = before
+        .as_bytes()
+        .iter()
+        .rposition(|byte| !byte.is_ascii_digit())
+        .map_or(0, |index| index + 1);
+    let digits = &before[digits_start..];
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<u8>().ok().map(|percent| percent.min(100))
+}
+
+/// The share of the whole operation the phase a line reports covers, as a
+/// `(start, end)` span from 0 to 1, following the order git runs the phases.
+fn phase_span(line: &str) -> (f32, f32) {
+    let lower = line.to_ascii_lowercase();
+    let has = |needle: &str| lower.contains(needle);
+    if has("receiving objects") {
+        (0.10, 0.80)
+    } else if has("resolving deltas") {
+        (0.80, 0.90)
+    } else if has("updating files") || has("checking out files") {
+        (0.90, 1.0)
+    } else if has("counting objects") || has("compressing objects") || has("enumerating objects") {
+        (0.0, 0.10)
+    } else {
+        (0.0, 1.0)
+    }
+}
+
 /// Drops ANSI escape sequences from `text`: the colours and erase-line codes
 /// git writes for a terminal mean nothing in a label.
 fn strip_ansi(text: &str) -> String {
@@ -140,51 +234,132 @@ fn strip_ansi(text: &str) -> String {
     out
 }
 
-/// Collects bytes from git's stderr and hands back complete lines.
+/// Collects git's stderr while streaming its progress to a live sink.
 ///
-/// Git ends a progress update with `\r` (so the next one overwrites it on a
-/// terminal) and everything else with `\n`.
-#[derive(Default)]
-pub(crate) struct LineBuffer {
-    pending: Vec<u8>,
+/// Git ends every in-place progress update with `\r` (so the next one
+/// overwrites it on a terminal); a clone of a large repository emits thousands
+/// of them. Those updates go to `sink` for the live view but are left out of
+/// the captured output, which keeps only newline-terminated lines with their
+/// leading whitespace intact (pull-failure parsing reads the indentation of
+/// git's file list). What reaches an error report is the command's actual
+/// messages and errors, not its whole progress history.
+pub(crate) struct StderrCapture {
+    sink: NetworkProgress,
+    line: Vec<u8>,
+    pending_cr: bool,
+    captured: Vec<u8>,
 }
 
-impl LineBuffer {
-    /// Feeds a chunk of stderr and returns the lines it completed.
-    pub(crate) fn feed(&mut self, chunk: &[u8]) -> Vec<String> {
-        let mut lines = Vec::new();
+impl StderrCapture {
+    pub(crate) fn new(sink: NetworkProgress) -> Self {
+        Self {
+            sink,
+            line: Vec::new(),
+            pending_cr: false,
+            captured: Vec::new(),
+        }
+    }
+
+    /// Feeds a chunk of stderr as it arrives.
+    pub(crate) fn feed(&mut self, chunk: &[u8]) {
         for &byte in chunk {
+            if self.pending_cr {
+                if byte == b'\n' {
+                    // CRLF ends an ordinary line, not a progress update.
+                    self.finish_line();
+                    self.pending_cr = false;
+                    continue;
+                }
+                // The carriage return ended a progress update: report it to
+                // the live view and drop it from the captured output.
+                self.push_sink();
+                self.line.clear();
+                self.pending_cr = false;
+            }
             match byte {
-                b'\n' | b'\r' => self.take_pending(&mut lines),
+                b'\n' => self.finish_line(),
+                b'\r' => self.pending_cr = true,
                 _ => {
-                    self.pending.push(byte);
-                    if self.pending.len() >= MAX_LINE_BYTES {
-                        self.take_pending(&mut lines);
+                    self.line.push(byte);
+                    if self.line.len() >= MAX_LINE_BYTES {
+                        self.push_sink();
+                        self.line.clear();
                     }
                 }
             }
         }
-        lines
     }
 
-    /// The last line, when the stream ended without a newline.
-    pub(crate) fn finish(&mut self) -> Option<String> {
-        let mut lines = Vec::new();
-        self.take_pending(&mut lines);
-        lines.pop()
+    /// Returns the captured output once the stream has ended.
+    pub(crate) fn finish(mut self) -> String {
+        if self.pending_cr {
+            self.push_sink();
+            self.line.clear();
+        } else if !self.line.is_empty() {
+            self.push_sink();
+            self.push_captured_line();
+        }
+        String::from_utf8_lossy(&self.captured).into_owned()
     }
 
-    fn take_pending(&mut self, lines: &mut Vec<String>) {
-        if self.pending.is_empty() {
+    fn finish_line(&mut self) {
+        let text = String::from_utf8_lossy(&self.line).into_owned();
+        if let Some((progress, message)) = split_progress_then_message(&text) {
+            self.sink.push(progress);
+            self.sink.push(message);
+            self.captured
+                .extend_from_slice(trimmed_end(message.as_bytes()));
+            self.captured.push(b'\n');
+        } else {
+            self.push_sink();
+            self.push_captured_line();
+            self.captured.push(b'\n');
+        }
+        self.line.clear();
+    }
+
+    fn push_captured_line(&mut self) {
+        let line = trimmed_end(&self.line);
+        self.captured.extend_from_slice(line);
+    }
+
+    fn push_sink(&self) {
+        if self.line.is_empty() {
             return;
         }
-        let text = String::from_utf8_lossy(&self.pending).into_owned();
-        self.pending.clear();
-        let text = clean_line(&text);
-        if !text.is_empty() {
-            lines.push(text);
+        let text = String::from_utf8_lossy(&self.line);
+        self.sink.push(&text);
+    }
+}
+
+/// `bytes` without trailing ASCII whitespace, keeping leading indentation.
+fn trimmed_end(bytes: &[u8]) -> &[u8] {
+    let end = bytes
+        .iter()
+        .rposition(|byte| !byte.is_ascii_whitespace())
+        .map_or(0, |index| index + 1);
+    &bytes[..end]
+}
+
+/// Splits a progress update from an error message git appended without a line
+/// break when the transfer failed mid-progress.
+fn split_progress_then_message(line: &str) -> Option<(&str, &str)> {
+    if !line.contains('%') {
+        return None;
+    }
+    let mut split: Option<usize> = None;
+    for marker in ["fetch-pack:", "fatal:", "error:", "warning:"] {
+        let mut offset = 0;
+        while let Some(position) = line[offset..].find(marker) {
+            let index = offset + position;
+            if index > 0 && !line.as_bytes()[index - 1].is_ascii_whitespace() {
+                split = Some(split.map_or(index, |current| current.min(index)));
+                break;
+            }
+            offset = index + marker.len();
         }
     }
+    split.map(|index| (line[..index].trim_end(), &line[index..]))
 }
 
 #[cfg(test)]
@@ -259,32 +434,96 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_hands_back_lines_on_carriage_returns_and_newlines() {
-        let mut buffer = LineBuffer::default();
-        assert_eq!(
-            buffer.feed(b"Receiving objects: 10%\rReceiving objects: 20%\n"),
-            vec!["Receiving objects: 10%", "Receiving objects: 20%"]
+    fn progress_updates_reach_the_sink_but_not_the_captured_output() {
+        let progress = NetworkProgress::new();
+        let mut capture = StderrCapture::new(progress.clone());
+        capture.feed(
+            b"Cloning into 'repo'...\nReceiving objects:  10%\rReceiving objects:  12%\rfatal: early EOF\nfatal: fetch-pack: invalid index-pack output\n",
         );
-        assert_eq!(buffer.feed(b"Fast-for"), Vec::<String>::new());
-        assert_eq!(buffer.feed(b"ward\n"), vec!["Fast-forward"]);
-        assert_eq!(buffer.finish(), None);
+        assert_eq!(
+            capture.finish(),
+            "Cloning into 'repo'...\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output\n"
+        );
+        assert_eq!(
+            progress.lines(),
+            vec![
+                "Cloning into 'repo'...",
+                "Receiving objects:  12%",
+                "fatal: early EOF",
+                "fatal: fetch-pack: invalid index-pack output",
+            ]
+        );
     }
 
     #[test]
-    fn a_buffer_returns_a_last_line_without_a_newline() {
-        let mut buffer = LineBuffer::default();
-        assert_eq!(buffer.feed(b"Updating abc..def"), Vec::<String>::new());
-        assert_eq!(buffer.finish().as_deref(), Some("Updating abc..def"));
+    fn an_error_appended_to_a_progress_line_is_split_off() {
+        let progress = NetworkProgress::new();
+        let mut capture = StderrCapture::new(progress.clone());
+        capture.feed(
+            b"Receiving objects:  99% (186341/186490), 250.12 MiB | 107.00 KiB/sfetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\n",
+        );
+        assert_eq!(
+            capture.finish(),
+            "fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\n"
+        );
+        assert_eq!(
+            progress.lines(),
+            vec![
+                "Receiving objects:  99% (186341/186490), 250.12 MiB | 107.00 KiB/s",
+                "fetch-pack: unexpected disconnect while reading sideband packet",
+                "fatal: early EOF",
+            ]
+        );
+    }
+
+    #[test]
+    fn indented_lines_are_kept_for_pull_failure_parsing() {
+        let progress = NetworkProgress::new();
+        let mut capture = StderrCapture::new(progress);
+        capture.feed(
+            b"error: Your local changes to the following files would be overwritten by merge:\n\tfile one.txt  \n\tfile two.txt \nPlease commit your changes or stash them before you merge.\n",
+        );
+        let captured = capture.finish();
+        assert!(captured.contains("\n\tfile one.txt\n\tfile two.txt\n"));
+    }
+
+    #[test]
+    fn crlf_line_endings_are_kept_as_lines() {
+        let progress = NetworkProgress::new();
+        let mut capture = StderrCapture::new(progress.clone());
+        capture.feed(b"Updating abc..def\r\nFast-forward\r\n");
+        assert_eq!(capture.finish(), "Updating abc..def\nFast-forward\n");
+        assert_eq!(progress.lines(), vec!["Updating abc..def", "Fast-forward"]);
+    }
+
+    #[test]
+    fn a_trailing_progress_update_is_not_captured() {
+        let progress = NetworkProgress::new();
+        let mut capture = StderrCapture::new(progress.clone());
+        capture.feed(b"Receiving objects:  45%\r");
+        assert_eq!(capture.finish(), "");
+        assert_eq!(progress.lines(), vec!["Receiving objects:  45%"]);
+    }
+
+    #[test]
+    fn a_last_line_without_a_newline_is_kept() {
+        let progress = NetworkProgress::new();
+        let mut capture = StderrCapture::new(progress);
+        capture.feed(b"Updating abc..def");
+        assert_eq!(capture.finish(), "Updating abc..def");
     }
 
     #[test]
     fn a_completed_line_arriving_in_two_chunks_is_joined() {
-        let mut buffer = LineBuffer::default();
-        assert_eq!(buffer.feed("héllo ".as_bytes()), Vec::<String>::new());
+        let progress = NetworkProgress::new();
+        let mut capture = StderrCapture::new(progress.clone());
+        capture.feed("héllo ".as_bytes());
         // A UTF-8 character may itself be split between reads.
         let bytes = "wörld\n".as_bytes();
-        assert_eq!(buffer.feed(&bytes[..2]), Vec::<String>::new());
-        assert_eq!(buffer.feed(&bytes[2..]), vec!["héllo wörld"]);
+        capture.feed(&bytes[..2]);
+        capture.feed(&bytes[2..]);
+        assert_eq!(capture.finish(), "héllo wörld\n");
+        assert_eq!(progress.lines(), vec!["héllo wörld"]);
     }
 
     #[test]
@@ -292,5 +531,79 @@ mod tests {
         let progress = NetworkProgress::new();
         progress.push("Receiving objects: 45%");
         assert!(format!("{progress:?}").contains("NetworkProgress"));
+    }
+
+    #[test]
+    fn progress_fraction_follows_git_phases_in_order() {
+        let progress = NetworkProgress::new();
+        assert_eq!(progress.fraction(), None);
+        progress.push("Cloning into 'repo'...");
+        assert_eq!(progress.fraction(), None);
+        progress.push("remote: Counting objects: 100% (10/10), done.");
+        assert!((progress.fraction().unwrap() - 0.10).abs() < 1e-5);
+        progress.push("Receiving objects:  50% (5/10)");
+        assert!((progress.fraction().unwrap() - 0.45).abs() < 1e-5);
+        progress.push("Receiving objects: 100% (10/10), done.");
+        assert!((progress.fraction().unwrap() - 0.80).abs() < 1e-5);
+        progress.push("Resolving deltas: 100% (5/5), done.");
+        assert!((progress.fraction().unwrap() - 0.90).abs() < 1e-5);
+        progress.push("Updating files: 100% (10/10), done.");
+        assert!((progress.fraction().unwrap() - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn clearing_forgets_an_earlier_attempt() {
+        let progress = NetworkProgress::new();
+        progress.push("Receiving objects:  99% (1/2)");
+        assert!(progress.fraction().is_some());
+        progress.clear();
+        assert!(progress.lines().is_empty());
+        assert!(progress.recent_lines(10).is_empty());
+        assert_eq!(progress.fraction(), None);
+    }
+
+    #[test]
+    fn recent_lines_keep_updates_for_the_expanded_output() {
+        let progress = NetworkProgress::new();
+        progress.push("Cloning into 'repo'...");
+        progress.push("Receiving objects:  40%");
+        progress.push("Receiving objects:  60%");
+        assert_eq!(
+            progress.lines(),
+            vec!["Cloning into 'repo'...", "Receiving objects:  60%"]
+        );
+        assert_eq!(
+            progress.recent_lines(2),
+            vec!["Receiving objects:  40%", "Receiving objects:  60%"]
+        );
+        assert_eq!(
+            progress.recent_lines(10),
+            vec![
+                "Cloning into 'repo'...",
+                "Receiving objects:  40%",
+                "Receiving objects:  60%",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_recent_history_is_bounded() {
+        let progress = NetworkProgress::new();
+        for index in 0..HISTORY_LINES + 10 {
+            progress.push(&format!("update {index}"));
+        }
+        let history = progress.recent_lines(HISTORY_LINES * 2);
+        assert_eq!(history.len(), HISTORY_LINES);
+        assert!(history.first().is_some_and(|line| line.ends_with("10")));
+        assert!(history.last().is_some_and(|line| line.ends_with("209")));
+    }
+
+    #[test]
+    fn a_percentage_is_read_from_the_progress_line() {
+        assert_eq!(percent_of("Receiving objects:  45% (45/100)"), Some(45));
+        assert_eq!(percent_of("Resolving deltas: 100% (1/1), done."), Some(100));
+        assert_eq!(percent_of("remote: Total 321 (delta 80)"), None);
+        assert_eq!(percent_of("Cloning into 'repo'..."), None);
+        assert_eq!(percent_of("Receiving objects: 150% (3/2)"), Some(100));
     }
 }

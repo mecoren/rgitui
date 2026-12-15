@@ -4,7 +4,7 @@ use rgitui_settings::{current_git_auth_runtime, GitAuthRuntime, GitProviderRunti
 
 use super::argsafe::sh_quote;
 use super::failure::{failure, AuthFailure, AuthFailureReason, AuthTransport, OperationFailure};
-use crate::progress::LineBuffer;
+use crate::progress::StderrCapture;
 use crate::NetworkProgress;
 use std::io::Read;
 use std::path::Path;
@@ -26,11 +26,31 @@ pub(crate) fn run_git_network_command(
     args: &[&str],
     progress: Option<&NetworkProgress>,
 ) -> Result<Option<String>> {
+    run_git_network_command_with_config(repo_path, args, progress, &[])
+}
+
+/// [`run_git_network_command`] with extra `-c` settings for this command,
+/// applied after the defaults so they take precedence (for example HTTP/1.1
+/// or a longer inactivity window for a large clone).
+pub(crate) fn run_git_network_command_with_config(
+    repo_path: &Path,
+    args: &[&str],
+    progress: Option<&NetworkProgress>,
+    extra_config: &[(&str, &str)],
+) -> Result<Option<String>> {
     let auth = current_git_auth_runtime();
     let remote_url = resolve_remote_url(repo_path, args);
 
     // --- First attempt: run as-is (with SSH key / HTTPS token if configured) ---
-    let result = run_git_command(repo_path, args, &auth, &remote_url, false, progress);
+    let result = run_git_command(
+        repo_path,
+        args,
+        &auth,
+        &remote_url,
+        false,
+        progress,
+        extra_config,
+    );
 
     // --- If SSH auth failed, retry with HTTPS rewriting ---
     let (result, effective_url) = match result {
@@ -38,7 +58,15 @@ pub(crate) fn run_git_network_command(
             Some(url) if is_ssh_url(url) && can_use_https(repo_path, &auth, url) => {
                 log::info!("SSH auth failed, retrying with HTTPS rewriting for {}", url);
                 (
-                    run_git_command(repo_path, args, &auth, &remote_url, true, progress),
+                    run_git_command(
+                        repo_path,
+                        args,
+                        &auth,
+                        &remote_url,
+                        true,
+                        progress,
+                        extra_config,
+                    ),
                     ssh_to_https(url),
                 )
             }
@@ -164,12 +192,19 @@ fn run_git_command(
     remote_url: &Option<String>,
     force_https: bool,
     progress: Option<&NetworkProgress>,
+    extra_config: &[(&str, &str)],
 ) -> Result<Option<String>> {
     // Bound network inactivity for both HTTP and SSH transports. Git still owns
     // the child process, but these limits prevent a dead peer from hanging an
     // operation indefinitely when no explicit UI cancellation token exists.
+    // Extra settings come after these so they can override them.
     let mut config_args: Vec<String> =
         vec!["http.lowSpeedLimit=1".into(), "http.lowSpeedTime=30".into()];
+    config_args.extend(
+        extra_config
+            .iter()
+            .map(|(key, value)| format!("{key}={value}")),
+    );
     let mut cmd = super::git_command();
     cmd.current_dir(repo_path).env("GIT_TERMINAL_PROMPT", "0");
 
@@ -186,7 +221,18 @@ fn run_git_command(
         } else if !force_https {
             // Normal mode: use SSH key or HTTPS credentials as appropriate.
             if is_ssh_url(url) {
-                cmd.env("GIT_SSH_COMMAND", ssh_command(auth.ssh_key_path.as_deref()));
+                // A large clone can pause for a while on a slow link; keep the
+                // SSH connection alive for as long as the HTTP guard allows
+                // on a clone.
+                let alive_count_max = if args.first().copied() == Some("clone") {
+                    20
+                } else {
+                    2
+                };
+                cmd.env(
+                    "GIT_SSH_COMMAND",
+                    ssh_command_with_keepalive(auth.ssh_key_path.as_deref(), alive_count_max),
+                );
             } else {
                 // HTTPS remote - inject credentials.
                 inject_https_credentials(&mut cmd, auth, url);
@@ -207,7 +253,7 @@ fn run_git_command(
         }
         // Git only draws progress for a terminal; ask for it explicitly now
         // that stderr is read as a pipe.
-        if progress.is_some() && matches!(*subcommand, "fetch" | "pull" | "push") {
+        if progress.is_some() && matches!(*subcommand, "clone" | "fetch" | "pull" | "push") {
             cmd.arg("--progress");
         }
         cmd.args(rest);
@@ -254,11 +300,14 @@ fn run_git_command(
 }
 
 /// Runs `cmd` with its stderr read line by line into `progress`, and returns
-/// the exit status, stdout and everything stderr carried once it exits.
+/// the exit status, stdout and the command's output once it exits.
 ///
-/// The read happens on a thread of its own so git's progress keeps arriving
-/// while the process runs; `wait_with_output` drains stdout at the same time,
-/// so neither pipe can fill and stall git.
+/// Progress updates (carriage-return terminated) only go to `progress`; the
+/// returned text keeps the newline-terminated lines, indentation included, so
+/// an error report shows git's messages and errors rather than every progress
+/// update it overwrote. The read happens on a thread of its own so git's
+/// progress keeps arriving while the process runs; `wait_with_output` drains
+/// stdout at the same time, so neither pipe can fill and stall git.
 fn run_with_progress(
     mut cmd: Command,
     progress: &NetworkProgress,
@@ -272,39 +321,28 @@ fn run_with_progress(
         .stderr
         .take()
         .expect("stderr is piped for every network command");
-    let sink = progress.clone();
+    let mut capture = StderrCapture::new(progress.clone());
     let reader = std::thread::spawn(move || {
-        let mut buffer = LineBuffer::default();
-        // The raw bytes, not the cleaned lines: the pull-failure parser reads
-        // git's indentation to tell a file name from the advice after it.
-        let mut collected = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
             match stderr_pipe.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(read) => {
-                    collected.extend_from_slice(&chunk[..read]);
-                    for line in buffer.feed(&chunk[..read]) {
-                        sink.push(&line);
-                    }
-                }
+                Ok(read) => capture.feed(&chunk[..read]),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
         }
-        if let Some(line) = buffer.finish() {
-            sink.push(&line);
-        }
-        String::from_utf8_lossy(&collected).into_owned()
+        capture.finish()
     });
     let output = child.wait_with_output()?;
     let stderr = reader.join().unwrap_or_default();
     Ok((output.status, output.stdout, stderr))
 }
 
-fn ssh_command(key_path: Option<&Path>) -> String {
-    let mut command =
-        String::from("ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2");
+fn ssh_command_with_keepalive(key_path: Option<&Path>, alive_count_max: u32) -> String {
+    let mut command = format!(
+        "ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax={alive_count_max}"
+    );
     if let Some(key_path) = key_path.filter(|path| path.exists()) {
         command.push_str(&format!(
             " -i {} -o IdentitiesOnly=yes",
@@ -443,10 +481,37 @@ fn host_matches(provider_host: &str, remote_host: &str) -> bool {
 }
 
 fn resolve_remote_url(repo_path: &Path, args: &[&str]) -> Option<String> {
+    if let Some(url) = clone_source_url(args) {
+        return Some(url);
+    }
     let remote_name = extract_remote_name(args)?;
     let repo = git2::Repository::open(repo_path).ok()?;
     let remote = repo.find_remote(&remote_name).ok()?;
     remote.url().ok().map(str::to_string)
+}
+
+/// The repository URL a `git clone` invocation names, when `args` is a clone.
+///
+/// A clone has no configured remote to look up, so the URL comes straight from
+/// the command line; credentials are injected and an SSH failure retried over
+/// HTTPS against it just like a named remote.
+fn clone_source_url(args: &[&str]) -> Option<String> {
+    let mut iter = args.iter();
+    if *iter.next()? != "clone" {
+        return None;
+    }
+    let mut after_separator = false;
+    for arg in iter {
+        if after_separator {
+            return Some((*arg).to_string());
+        }
+        if *arg == "--" {
+            after_separator = true;
+        } else if !arg.starts_with('-') {
+            return Some((*arg).to_string());
+        }
+    }
+    None
 }
 
 fn extract_remote_name(args: &[&str]) -> Option<String> {
@@ -518,7 +583,7 @@ fn is_ssh_url(url: &str) -> bool {
     url.starts_with("git@") || url.starts_with("ssh://")
 }
 
-fn ssh_to_https(url: &str) -> Option<String> {
+pub(crate) fn ssh_to_https(url: &str) -> Option<String> {
     if let Some(rest) = url.strip_prefix("git@") {
         let (host, path) = rest.split_once(':')?;
         Some(format!("https://{host}/{path}"))
@@ -900,6 +965,35 @@ mod tests {
         assert_eq!(extract_remote_name(&["fetch", "--all"]), None);
     }
 
+    // ─── clone_source_url ────────────────────────────────────────────────────
+
+    #[test]
+    fn clone_source_url_reads_the_repository_before_the_path() {
+        assert_eq!(
+            clone_source_url(&["clone", "--", "https://example.com/repo.git", "dest"]),
+            Some("https://example.com/repo.git".to_string())
+        );
+        assert_eq!(
+            clone_source_url(&["clone", "https://example.com/repo.git", "dest"]),
+            Some("https://example.com/repo.git".to_string())
+        );
+    }
+
+    #[test]
+    fn clone_source_url_keeps_a_url_that_looks_like_a_flag() {
+        assert_eq!(
+            clone_source_url(&["clone", "--", "--upload-pack=evil", "dest"]),
+            Some("--upload-pack=evil".to_string())
+        );
+    }
+
+    #[test]
+    fn clone_source_url_is_none_for_other_commands() {
+        assert_eq!(clone_source_url(&["fetch", "origin"]), None);
+        assert_eq!(clone_source_url(&["clone"]), None);
+        assert_eq!(clone_source_url(&[]), None);
+    }
+
     // ─── is_ssh_url ────────────────────────────────────────────────────────
 
     #[test]
@@ -995,9 +1089,17 @@ mod tests {
 
     #[test]
     fn ssh_transport_has_bounded_connect_and_idle_timeouts() {
-        let command = ssh_command(None);
+        let command = ssh_command_with_keepalive(None, 2);
         assert!(command.contains("ConnectTimeout=15"));
         assert!(command.contains("ServerAliveInterval=15"));
         assert!(command.contains("ServerAliveCountMax=2"));
+    }
+
+    #[test]
+    fn a_clone_ssh_transport_tolerates_a_long_pause() {
+        let command = ssh_command_with_keepalive(None, 20);
+        assert!(command.contains("ConnectTimeout=15"));
+        assert!(command.contains("ServerAliveInterval=15"));
+        assert!(command.contains("ServerAliveCountMax=20"));
     }
 }

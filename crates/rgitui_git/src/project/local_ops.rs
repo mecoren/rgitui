@@ -10,7 +10,7 @@ use rgitui_settings::current_git_auth_runtime;
 
 use crate::types::*;
 
-use super::auth::inject_https_credentials;
+use super::auth::{run_git_network_command_with_config, ssh_to_https};
 use super::autostash::{
     keep_pending_autostash, pending_autostash, restore_autostash, AutostashRestore,
 };
@@ -24,6 +24,75 @@ use super::{ensure_clean_worktree, head_branch_name, GitProject, GitProjectEvent
 //  - QUAL-05: cache an `Arc<Mutex<git2::Repository>>` instead of `Repository::open`
 //    per call — conflicts with the deliberate per-thread opens in refresh's
 //    status walks, so needs a design pass.
+
+/// Git settings for clones: HTTP/1.1 avoids long HTTP/2 streams dropping
+/// mid-pack on large repositories, and a longer inactivity window keeps a slow
+/// transfer from being aborted by the default 30-second network guard.
+const CLONE_CONFIG: &[(&str, &str)] = &[("http.version", "HTTP/1.1"), ("http.lowSpeedTime", "300")];
+/// How many times a clone whose transport dropped mid-transfer is attempted.
+const CLONE_ATTEMPTS: u32 = 2;
+
+/// Whether a failed clone looks like the transport dropping mid-transfer
+/// rather than a repository, path or credential problem worth reporting as is.
+fn clone_transport_interrupted(error: &anyhow::Error) -> bool {
+    let text = error.to_string().to_ascii_lowercase();
+    [
+        "early eof",
+        "unexpected disconnect",
+        "invalid index-pack output",
+        "remote end hung up unexpectedly",
+        "rpc failed",
+        "transfer closed with outstanding read data",
+        "connection reset",
+        "connection timed out",
+        "unexpected eof",
+        "operation too slow",
+        "timed out",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+/// Whether a clone destination can be reset for a retry: it must not exist
+/// yet, or be an empty directory (for example one left by an earlier failed
+/// attempt or chosen by the user).
+fn clone_destination_is_resettable(path: &Path) -> bool {
+    match std::fs::read_dir(path) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+/// Removes a destination directory a failed clone created, so the clone can be
+/// retried into the same path.
+fn remove_partial_clone(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Empties a destination directory that existed before the clone, so a retry
+/// starts clean without removing the folder itself.
+fn reset_existing_clone_destination(path: &Path) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() && !file_type.is_symlink() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
 
 /// Commit the resolved merge in `repo` with its stored `MERGE_MSG`, exactly as
 /// `git merge --continue` does: the index is committed as the user staged it,
@@ -3252,45 +3321,88 @@ impl GitProject {
         log::info!("clone_repo: url={}, path={}", url, path.display());
         let url = url.to_string();
         let path = path.to_path_buf();
-        let operation_id = self.begin_operation(
+        let progress = crate::NetworkProgress::new();
+        let task_progress = progress.clone();
+        let operation_id = self.begin_network_operation(
             GitOperationKind::Clone,
             msg!("git.clone.running", url = &url),
+            Some(url.clone()),
             None,
-            None,
+            &path,
+            progress,
             cx,
         );
-        let auth = rgitui_settings::current_git_auth_runtime();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let url_inner = url.clone();
             let path_inner = path.clone();
             let result: anyhow::Result<()> = cx
                 .background_executor()
                 .spawn(async move {
-                    if let Err(git2_err) = git2::Repository::clone(&url_inner, &path_inner) {
-                        log::info!(
-                            "git2::Repository::clone failed ({}), falling back to system git",
-                            git2_err
+                    let path_arg = path_inner.to_string_lossy().into_owned();
+                    let path_existed = path_inner.exists();
+                    let resettable = clone_destination_is_resettable(&path_inner);
+                    let original_url = url_inner.clone();
+                    let mut attempt_url = original_url.clone();
+                    let mut attempt = 0;
+                    loop {
+                        attempt += 1;
+                        // The destination does not exist yet, so git runs from
+                        // the current directory; its URL still comes from the
+                        // command line for credential injection.
+                        let result = run_git_network_command_with_config(
+                            Path::new("."),
+                            &["clone", "--", attempt_url.as_str(), path_arg.as_str()],
+                            Some(&task_progress),
+                            CLONE_CONFIG,
                         );
-                        let mut cmd = super::git_command();
-                        cmd.env("GIT_TERMINAL_PROMPT", "0");
-                        if !url_inner.starts_with("git@") && !url_inner.starts_with("ssh://") {
-                            inject_https_credentials(&mut cmd, &auth, &url_inner);
+                        let Err(error) = result else {
+                            return Ok(());
+                        };
+                        // A failed clone can leave a partial destination behind;
+                        // reset it so a retry (or the user's next try) starts
+                        // clean. A non-empty directory that was already there
+                        // belongs to the user and is left alone.
+                        if resettable {
+                            let cleaned = if path_existed {
+                                reset_existing_clone_destination(&path_inner)
+                            } else {
+                                remove_partial_clone(&path_inner)
+                            };
+                            if let Err(clean_error) = cleaned {
+                                log::warn!(
+                                    "clone_repo: could not clean partial clone at {}: {}",
+                                    path_inner.display(),
+                                    clean_error
+                                );
+                                return Err(error);
+                            }
                         }
-                        // `--` stops a pasted URL beginning with `-` from being
-                        // parsed as an option such as `--upload-pack=`.
-                        cmd.args(["clone", "--", &url_inner, &path_inner.to_string_lossy()]);
-                        let output = cmd.output().context("git clone failed")?;
-                        if !output.status.success() {
-                            let stderr = String::from_utf8_lossy(&output.stderr);
-                            anyhow::bail!("git clone failed: {}", stderr);
+                        let retry = attempt < CLONE_ATTEMPTS
+                            && resettable
+                            && clone_transport_interrupted(&error);
+                        if !retry {
+                            return Err(error);
                         }
+                        // Long SSH streams are often cut mid-pack; the retry
+                        // goes over HTTPS when the original URL was SSH, which
+                        // also picks up the HTTP/1.1 settings above.
+                        if attempt == 1 {
+                            if let Some(https) = ssh_to_https(&original_url) {
+                                attempt_url = https;
+                            }
+                        }
+                        log::info!(
+                            "clone_repo: transfer interrupted on attempt {}, retrying: {}",
+                            attempt,
+                            error
+                        );
+                        task_progress.clear();
                     }
-                    Ok(())
                 })
                 .await;
             // Propagate the actual clone outcome to the returned task (not just
             // entity-aliveness) so the caller can report success/failure to the
-            // clone dialog while still showing the operation toast.
+            // clone dialog while still showing the operation outcome.
             match result {
                 Ok(()) => {
                     cx.update(|cx| {
@@ -3312,14 +3424,13 @@ impl GitProject {
                 }
                 Err(e) => {
                     log::error!("clone_repo failed: {}", e);
-                    let toast_message = error_message(&e);
                     cx.update(|cx| {
                         this.update(cx, |this, cx| {
-                            this.fail_op(
+                            this.fail_op_with_error(
                                 operation_id,
                                 GitOperationKind::Clone,
                                 msg!("git.clone.failed"),
-                                toast_message,
+                                &e,
                                 (None, None, false),
                                 cx,
                             );
@@ -9231,5 +9342,74 @@ mod sparse_checkout_tests {
             vec!["src/a.rs", "b c.txt", "new.txt"]
         );
         assert!(super::read_tree_blocked_paths("fatal: not a tree\n").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod clone_tests {
+    use super::{
+        clone_destination_is_resettable, clone_transport_interrupted, remove_partial_clone,
+        reset_existing_clone_destination,
+    };
+    use std::path::PathBuf;
+
+    fn temp_path(label: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("rgitui-clone-test-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        path
+    }
+
+    #[test]
+    fn transport_disconnects_are_retried_but_other_errors_are_not() {
+        let early_eof = anyhow::anyhow!(
+            "fetch-pack: unexpected disconnect while reading sideband packet\n\
+             fatal: early EOF\n\
+             fatal: fetch-pack: invalid index-pack output"
+        );
+        assert!(clone_transport_interrupted(&early_eof));
+        assert!(clone_transport_interrupted(&anyhow::anyhow!(
+            "error: RPC failed; curl 56 Recv failure: Connection was reset"
+        )));
+        assert!(!clone_transport_interrupted(&anyhow::anyhow!(
+            "fatal: repository 'https://example.com/x.git/' not found"
+        )));
+        assert!(!clone_transport_interrupted(&anyhow::anyhow!(
+            "Permission denied (publickey)"
+        )));
+    }
+
+    #[test]
+    fn a_missing_partial_clone_is_not_an_error_to_clean() {
+        let path = temp_path("missing");
+        assert!(remove_partial_clone(&path).is_ok());
+    }
+
+    #[test]
+    fn an_empty_existing_destination_can_be_reset_and_retried() {
+        let path = temp_path("empty-destination");
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(clone_destination_is_resettable(&path));
+
+        std::fs::create_dir_all(path.join(".git/objects")).unwrap();
+        std::fs::write(path.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(path.join("partial.txt"), "left over").unwrap();
+        reset_existing_clone_destination(&path).unwrap();
+        assert!(path.is_dir());
+        assert!(std::fs::read_dir(&path).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn a_non_empty_destination_is_left_alone() {
+        let path = temp_path("non-empty-destination");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("keep.txt"), "user data").unwrap();
+        assert!(!clone_destination_is_resettable(&path));
+        assert_eq!(
+            std::fs::read_to_string(path.join("keep.txt")).unwrap(),
+            "user data"
+        );
+        let _ = std::fs::remove_dir_all(&path);
     }
 }
