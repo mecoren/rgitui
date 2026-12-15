@@ -440,6 +440,8 @@ pub(super) struct ActiveOperation {
     /// The project the operation runs in; operation ids are only unique within
     /// one.
     pub project: gpui::EntityId,
+    /// The repository the operation runs in, for the background-task list.
+    pub project_name: String,
     /// The update that started it: the label, the checkout, and the live output
     /// handle of a network operation.
     pub update: GitOperationUpdate,
@@ -718,6 +720,8 @@ impl Workspace {
                 active_operations: Vec::new(),
                 operation_outputs: Vec::new(),
                 next_operation_output_id: 0,
+                background_tasks_open: false,
+                background_tasks_pending_focus: false,
                 ai_target: None,
             },
             focus: FocusState {
@@ -725,6 +729,7 @@ impl Workspace {
                 drawn_panels: focus::DrawnPanels::default(),
                 initial_focus_taken: false,
                 home_focus: cx.focus_handle(),
+                background_tasks_focus: cx.focus_handle(),
                 crash_recovery_available: false,
                 crash_recovery_shown: false,
             },

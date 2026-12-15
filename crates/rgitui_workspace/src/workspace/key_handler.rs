@@ -55,6 +55,7 @@ impl Workspace {
             || self.overlays.workspace_switcher.read(cx).is_visible()
             || self.overlays.ref_picker.read(cx).is_visible()
             || self.overlays.operation_progress.read(cx).is_visible()
+            || self.operations.background_tasks_open
             || self.dialogs.workspace_dialog.read(cx).is_visible()
     }
 

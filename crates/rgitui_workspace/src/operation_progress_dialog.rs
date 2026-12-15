@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{div, px, App, Context, EntityId, FocusHandle, Render, SharedString, Window};
-use rgitui_git::NetworkProgress;
+use rgitui_git::{GitOperationKind, NetworkProgress};
 use rgitui_i18n::{t, Message};
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
 use rgitui_ui::{Button, ButtonStyle, IconName, Label, Spinner, SpinnerSize};
@@ -30,6 +30,7 @@ pub struct RunningOperation {
     /// The project the operation belongs to; ids are only unique within one.
     pub project: EntityId,
     pub id: u64,
+    pub kind: GitOperationKind,
     pub summary: Message,
     pub started_at: Instant,
     pub remote_name: Option<String>,

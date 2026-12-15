@@ -60,6 +60,10 @@ pub struct TitleBar {
     repo_state_label: Option<SharedString>,
     /// The name and email commits are authored as; `None` on the home screen.
     identity: Option<(Option<SharedString>, Option<SharedString>)>,
+    /// How many background tasks are running, for the button's badge.
+    background_tasks_running: usize,
+    /// Whether the background-task list is open.
+    background_tasks_open: bool,
     on_workspace_click: Option<ClickHandler>,
     on_repo_click: Option<ClickHandler>,
     on_branch_click: Option<ClickHandler>,
@@ -68,6 +72,7 @@ pub struct TitleBar {
     on_commands_click: Option<ClickHandler>,
     on_help_click: Option<ClickHandler>,
     on_identity_click: Option<ClickHandler>,
+    on_background_tasks_click: Option<ClickHandler>,
     panel_toggles: Option<(PanelToggles, ClickHandler, ClickHandler)>,
     /// Shown in place of the repository and branch by a window that is not
     /// the workspace (the settings window).
@@ -96,6 +101,8 @@ impl TitleBar {
             head_detached: false,
             repo_state_label: None,
             identity: None,
+            background_tasks_running: 0,
+            background_tasks_open: false,
             on_workspace_click: None,
             on_repo_click: None,
             on_branch_click: None,
@@ -104,6 +111,7 @@ impl TitleBar {
             on_commands_click: None,
             on_help_click: None,
             on_identity_click: None,
+            on_background_tasks_click: None,
             panel_toggles: None,
             window_title: None,
             hints: true,
@@ -220,6 +228,19 @@ impl TitleBar {
     ) -> Self {
         self.identity = Some((name, email));
         self.on_identity_click = Some(Box::new(on_click));
+        self
+    }
+
+    /// The background-task button and how many tasks are running.
+    pub fn background_tasks(
+        mut self,
+        running: usize,
+        open: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.background_tasks_running = running;
+        self.background_tasks_open = open;
+        self.on_background_tasks_click = Some(Box::new(on_click));
         self
     }
 
@@ -523,8 +544,8 @@ impl TitleBar {
         )
     }
 
-    /// The git identity commits are authored as, on the right of the title
-    /// bar. Clicking it opens the dialog that changes it.
+    /// The git identity commits are authored as, next to the commit count on
+    /// the left of the title bar. Clicking it opens the dialog that changes it.
     fn render_identity_button(
         name: Option<SharedString>,
         email: Option<SharedString>,
@@ -581,6 +602,78 @@ impl TitleBar {
         hover_face(
             button,
             ElementId::Name("title-identity".into()),
+            face,
+            window,
+            cx,
+        )
+    }
+
+    /// The background-task button: how many tasks are running, and the way to
+    /// the list of every running and recently finished one.
+    fn render_background_tasks_button(
+        running: usize,
+        open: bool,
+        on_click: ClickHandler,
+        colors: &rgitui_theme::ThemeColors,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let hover_bg = colors.ghost_element_hover;
+        let active_bg = colors.ghost_element_active;
+        let icon_color = if running > 0 || open {
+            Color::Accent
+        } else {
+            Color::Muted
+        };
+        let button = claim_presses(
+            div()
+                .id("title-background-tasks")
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(rgitui_theme::rems_from_px(24.))
+                .rounded_medium()
+                .cursor_pointer()
+                .tooltip(Tooltip::text(t!("title_bar.background_tasks.tooltip")))
+                .on_click(on_click)
+                .child(
+                    Icon::new(IconName::Terminal)
+                        .size(IconSize::Small)
+                        .color(icon_color)
+                        .animated(ElementId::Name("title-background-tasks".into())),
+                )
+                .child(icon_probe(ElementId::Name("title-background-tasks".into())))
+                .when(running > 0, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(-1.))
+                            .right(px(-1.))
+                            .min_w(px(14.))
+                            .h(px(14.))
+                            .px(px(3.))
+                            .rounded_full()
+                            .bg(colors.accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Label::new(SharedString::from(running.to_string()))
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Custom(colors.on_accent)),
+                            ),
+                    )
+                }),
+        );
+        let face = if open {
+            Face::new(active_bg, hover_bg, active_bg)
+        } else {
+            Face::new(transparent(Some(hover_bg)), hover_bg, active_bg)
+        };
+        hover_face(
+            button,
+            ElementId::Name("title-background-tasks".into()),
             face,
             window,
             cx,
@@ -846,13 +939,28 @@ impl RenderOnce for TitleBar {
             );
         }
 
+        // The git identity sits with the branch and its commit count on the
+        // left, ruled off from them so the two groups do not run together.
+        if let Some((name, email)) = self.identity {
+            identity = identity.child(Self::render_separator(&colors)).child(
+                Self::render_identity_button(
+                    name,
+                    email,
+                    self.on_identity_click,
+                    &colors,
+                    window,
+                    cx,
+                ),
+            );
+        }
+
         bar = bar.child(identity).child(div().flex_1().min_w(px(16.)));
 
-        if let Some((name, email)) = self.identity {
-            bar = bar.child(Self::render_identity_button(
-                name,
-                email,
-                self.on_identity_click,
+        if let Some(on_click) = self.on_background_tasks_click {
+            bar = bar.child(Self::render_background_tasks_button(
+                self.background_tasks_running,
+                self.background_tasks_open,
+                on_click,
                 &colors,
                 window,
                 cx,

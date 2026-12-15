@@ -211,6 +211,11 @@ impl Workspace {
                     this.dispatch_command(CommandId::Shortcuts, window, cx)
                 }),
             )
+            .background_tasks(
+                self.operations.active_operations.len(),
+                self.operations.background_tasks_open,
+                cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_background_tasks(cx)),
+            )
     }
 
     /// `width` for the right column, clamped like [`Self::clamp_sidebar_width`].
@@ -344,6 +349,15 @@ impl Render for Workspace {
         self.track_focus(window, cx);
         self.track_network_activity(window, cx);
 
+        // The background-task list claims focus the frame after it opens, so
+        // Escape closes it instead of reaching the panel behind it.
+        if self.operations.background_tasks_pending_focus {
+            self.operations.background_tasks_pending_focus = false;
+            if self.operations.background_tasks_open {
+                window.focus(&self.focus.background_tasks_focus, cx);
+            }
+        }
+
         // Nothing holds focus on a fresh launch. gpui dispatches an action
         // along the path from the focused node up to the root, so with no focus
         // at all every shortcut resolves against the dispatch-tree root — above
@@ -441,6 +455,10 @@ impl Render for Workspace {
             cx.set_global(rgitui_theme::DisplayFont(display_font));
         }
 
+        // Finished operation reports, plus running ones while the home screen
+        // is shown: home has no status bar to report a background operation.
+        let operation_output_cards = self.render_operation_output_cards(cx);
+
         // The home screen: with no tabs, or over them on request.
         if self.home_shown() {
             // Focus stays wherever it is inside the home screen; it is only
@@ -461,6 +479,7 @@ impl Render for Workspace {
                 .min_h_0()
                 .w_full()
                 .child(self.home.clone())
+                .when_some(operation_output_cards, |el, cards| el.child(cards))
                 .child(self.toast_layer.clone())
                 .child(self.overlays.command_palette.clone())
                 .child(self.overlays.interactive_rebase.clone())
@@ -478,7 +497,10 @@ impl Render for Workspace {
                 .child(self.overlays.shortcuts_help.clone())
                 .child(self.overlays.workspace_switcher.clone())
                 .child(self.overlays.operation_progress.clone())
-                .child(self.dialogs.workspace_dialog.clone());
+                .child(self.dialogs.workspace_dialog.clone())
+                .when_some(self.render_background_tasks(cx), |el, panel| {
+                    el.child(panel)
+                });
             let title_bar = self.title_bar_chrome(TitleBar::home(), cx);
             return root
                 .v_flex()
@@ -720,6 +742,7 @@ impl Render for Workspace {
                 .map(|op| RunningOperation {
                     project: op.project,
                     id: op.update.id,
+                    kind: op.update.kind,
                     summary: op.update.summary.clone(),
                     started_at: op.started_at,
                     remote_name: op.update.remote_name.clone(),
@@ -740,7 +763,7 @@ impl Render for Workspace {
             let opened = operation.clone();
             status_bar = status_bar.on_operation_click(cx.listener(
                 move |this, _: &ClickEvent, _window, cx| {
-                    this.open_operation_progress(opened.clone(), cx);
+                    this.open_running_operation(opened.clone(), cx);
                 },
             ));
         }
@@ -933,7 +956,6 @@ impl Render for Workspace {
             None
         };
 
-        let operation_output_cards = self.render_operation_output_cards(cx);
         let update_banner = self.render_update_banner(cx);
         let detached_head_banner =
             detached_head.map(|head| self.render_detached_head_banner(head, cx));
@@ -1803,7 +1825,10 @@ impl Render for Workspace {
             .child(self.overlays.workspace_switcher.clone())
             .child(self.overlays.ref_picker.clone())
             .child(self.overlays.operation_progress.clone())
-            .child(self.dialogs.workspace_dialog.clone());
+            .child(self.dialogs.workspace_dialog.clone())
+            .when_some(self.render_background_tasks(cx), |el, panel| {
+                el.child(panel)
+            });
 
         root.child(title_bar).child(body).into_any_element()
     }

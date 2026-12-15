@@ -159,6 +159,11 @@ pub(crate) struct OperationState {
     /// An undo entry waiting for its operation to finish, so the operation's
     /// card can offer an Undo button.
     pub pending_card_undo: Option<PendingCardUndo>,
+    /// Whether the title bar's background-task list is open.
+    pub background_tasks_open: bool,
+    /// Set when the list opens so the next render gives it focus; that is what
+    /// makes Escape close it.
+    pub background_tasks_pending_focus: bool,
     /// The panel the in-flight AI generation writes to. The generator refuses
     /// to start a second generation while one is running, so one slot is all
     /// there can ever be.
@@ -184,6 +189,8 @@ pub(crate) struct FocusState {
     /// nothing is focused once the last tab closes, and every shortcut the
     /// home screen lists — Ctrl+O included — does nothing.
     pub home_focus: FocusHandle,
+    /// Held by the background-task list while it is open, so Escape closes it.
+    pub background_tasks_focus: FocusHandle,
     pub crash_recovery_available: bool,
     pub crash_recovery_shown: bool,
 }

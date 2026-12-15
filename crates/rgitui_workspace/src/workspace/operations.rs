@@ -1,23 +1,29 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, relative, Animation, AnimationExt, ClickEvent, Context, ElementId, SharedString,
+    div, px, relative, Animation, AnimationExt, ClickEvent, Context, ElementId, Entity,
+    MouseButton, MouseDownEvent, SharedString,
 };
-use rgitui_git::{GitOperationKind, GitOperationUpdate, PullAttempt, PullLocalChanges};
-use rgitui_i18n::{t, Message};
-use rgitui_theme::{ActiveTheme, Color, StyledExt};
+use rgitui_git::{
+    GitOperationKind, GitOperationState, GitOperationUpdate, GitProject, PullAttempt,
+    PullLocalChanges,
+};
+use rgitui_i18n::{msg, t, Message};
+use rgitui_theme::{ActiveTheme, Color, StyledExt, ThemeColors};
 use rgitui_ui::{
-    Button, ButtonSize, ButtonStyle, Icon, IconButton, IconName, IconSize, Label, LabelSize,
-    Tooltip,
+    overlay_card, scrollable, Button, ButtonSize, ButtonStyle, Icon, IconButton, IconName,
+    IconSize, Label, LabelSize, Spinner, SpinnerSize, Tooltip,
 };
 
 use crate::operation_progress_dialog::{
     output_lines, FinishedOperation, OperationProgress, RunningOperation,
 };
-use crate::ToastKind;
+use crate::repo_clone_dialog::repo_name_from_url;
+use crate::time::format_elapsed;
+use crate::{ToastKind, Toolbar};
 
-use super::{OperationOutput, Workspace, OPERATION_OUTPUT_AUTO_HIDE_SECS};
+use super::{ActiveOperation, OperationOutput, Workspace, OPERATION_OUTPUT_AUTO_HIDE_SECS};
 
 /// How many finished-operation cards stay in the corner. A new one pushes the
 /// oldest out, so a run of operations cannot fill the window.
@@ -35,6 +41,34 @@ impl Workspace {
         });
     }
 
+    /// Opens where a running operation reports its progress: a clone returns
+    /// to the clone dialog with its progress bar, everything else opens the
+    /// live-output dialog.
+    pub(super) fn open_running_operation(
+        &mut self,
+        operation: RunningOperation,
+        cx: &mut Context<Self>,
+    ) {
+        if operation.kind == GitOperationKind::Clone {
+            if let (Some(url), Some(path)) = (
+                operation.remote_name.clone(),
+                operation.worktree_path.clone(),
+            ) {
+                self.dialogs.repo_clone_dialog.update(cx, |dialog, cx| {
+                    dialog.show_clone_progress(
+                        url,
+                        path,
+                        operation.progress.clone(),
+                        operation.started_at,
+                        cx,
+                    );
+                });
+                return;
+            }
+        }
+        self.open_operation_progress(operation, cx);
+    }
+
     /// Opens the progress dialog for a finished operation, from its card, with
     /// the operation's complete output.
     pub(super) fn open_operation_output(
@@ -45,6 +79,509 @@ impl Workspace {
         self.overlays.operation_progress.update(cx, |dialog, cx| {
             dialog.show(OperationProgress::Finished(operation), cx)
         });
+    }
+
+    /// Opens or closes the list of every running and recently finished
+    /// background task.
+    pub(super) fn toggle_background_tasks(&mut self, cx: &mut Context<Self>) {
+        self.operations.background_tasks_open = !self.operations.background_tasks_open;
+        if self.operations.background_tasks_open {
+            self.operations.background_tasks_pending_focus = true;
+        }
+        cx.notify();
+    }
+
+    /// Closes the background-task list if it is open.
+    pub(super) fn dismiss_background_tasks(&mut self, cx: &mut Context<Self>) {
+        if self.operations.background_tasks_open {
+            self.operations.background_tasks_open = false;
+            cx.notify();
+        }
+    }
+
+    /// The drop-down under the title bar's background-task button: every
+    /// running operation, then every recently finished report. Clicking a row
+    /// opens its live details or its complete output.
+    pub(super) fn render_background_tasks(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !self.operations.background_tasks_open {
+            return None;
+        }
+        let colors = cx.colors().clone();
+        let running: Vec<(String, RunningOperation)> = self
+            .operations
+            .active_operations
+            .iter()
+            .rev()
+            .map(|active| {
+                (
+                    active.project_name.clone(),
+                    RunningOperation {
+                        project: active.project,
+                        id: active.update.id,
+                        kind: active.update.kind,
+                        summary: active.update.summary.clone(),
+                        started_at: active.started_at,
+                        remote_name: active.update.remote_name.clone(),
+                        branch_name: active.update.branch_name.clone(),
+                        worktree_path: active.update.worktree_path.clone(),
+                        progress: active.update.progress.clone(),
+                    },
+                )
+            })
+            .collect();
+        let finished: Vec<(String, FinishedOperation)> = self
+            .operations
+            .operation_outputs
+            .iter()
+            .rev()
+            .map(|output| {
+                (
+                    output.project_name.clone(),
+                    FinishedOperation {
+                        summary: output.summary.clone(),
+                        output: output.output.clone(),
+                        is_error: output.is_error,
+                    },
+                )
+            })
+            .collect();
+
+        let mut list = div()
+            .id("background-tasks-list")
+            .v_flex()
+            .w_full()
+            .max_h(px(400.))
+            .p_1p5()
+            .gap(px(2.));
+        if running.is_empty() && finished.is_empty() {
+            list = list.child(
+                div().px(px(8.)).py(px(14.)).child(
+                    Label::new(t!("background_tasks.empty"))
+                        .body()
+                        .color(Color::Muted),
+                ),
+            );
+        } else {
+            if !running.is_empty() {
+                list = list.child(Self::background_tasks_header(t!(
+                    "background_tasks.running"
+                )));
+                for (index, (project_name, operation)) in running.into_iter().enumerate() {
+                    list = list.child(self.render_background_running_row(
+                        index,
+                        &project_name,
+                        operation,
+                        &colors,
+                        cx,
+                    ));
+                }
+            }
+            if !finished.is_empty() {
+                list = list.child(Self::background_tasks_header(t!(
+                    "background_tasks.finished"
+                )));
+                for (index, (project_name, operation)) in finished.into_iter().enumerate() {
+                    list = list.child(self.render_background_finished_row(
+                        index,
+                        &project_name,
+                        operation,
+                        &colors,
+                        cx,
+                    ));
+                }
+            }
+        }
+
+        let header =
+            div()
+                .h_flex()
+                .w_full()
+                .flex_shrink_0()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(colors.border)
+                .child(
+                    Icon::new(IconName::Terminal)
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Label::new(t!("background_tasks.title")).title()),
+                )
+                .child(
+                    IconButton::new("background-tasks-close", IconName::X)
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Transparent)
+                        .color(Color::Muted)
+                        .tooltip(t!("common.close"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.dismiss_background_tasks(cx)
+                        })),
+                );
+
+        let card = overlay_card("background-tasks-panel", cx)
+            .absolute()
+            .top(px(6.))
+            .right(px(8.))
+            .w(px(380.))
+            .max_w(relative(0.95))
+            .child(header)
+            .child(scrollable("background-tasks-scroll", list));
+
+        Some(
+            div()
+                .id("background-tasks-backdrop")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .track_focus(&self.focus.background_tasks_focus)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.dismiss_background_tasks(cx)
+                    }),
+                )
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    fn background_tasks_header(label: SharedString) -> impl IntoElement {
+        div().px(px(8.)).pt(px(6.)).pb(px(2.)).child(
+            Label::new(label)
+                .size(LabelSize::XSmall)
+                .color(Color::Muted),
+        )
+    }
+
+    fn render_background_running_row(
+        &self,
+        index: usize,
+        project_name: &str,
+        operation: RunningOperation,
+        colors: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover_bg = colors.ghost_element_hover;
+        let title = operation_output_title(project_name, &operation.summary.translated());
+        let detail: Option<SharedString> = operation.progress.as_ref().map(|progress| {
+            progress
+                .lines()
+                .last()
+                .cloned()
+                .map(SharedString::from)
+                .unwrap_or_else(|| t!("operation_progress.waiting"))
+        });
+        let elapsed = format_elapsed(operation.started_at.elapsed());
+        let opened = operation;
+        div()
+            .id(ElementId::NamedInteger(
+                "background-task-running".into(),
+                index as u64,
+            ))
+            .h_flex()
+            .w_full()
+            .gap(px(8.))
+            .px(px(8.))
+            .py(px(6.))
+            .rounded_medium()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover_bg))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_running_operation(opened.clone(), cx);
+                this.dismiss_background_tasks(cx);
+            }))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(Spinner::new().size(SpinnerSize::Small)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .v_flex()
+                    .gap(px(2.))
+                    .child(Label::new(title).body().truncate())
+                    .when_some(detail, |col, detail| {
+                        col.child(
+                            Label::new(detail)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted)
+                                .truncate(),
+                        )
+                    }),
+            )
+            .child(
+                Label::new(elapsed)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .child(
+                Icon::new(IconName::Maximize)
+                    .size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+    }
+
+    fn render_background_finished_row(
+        &self,
+        index: usize,
+        project_name: &str,
+        operation: FinishedOperation,
+        colors: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover_bg = colors.ghost_element_hover;
+        let icon = if operation.is_error {
+            IconName::XCircle
+        } else {
+            IconName::Check
+        };
+        let icon_color = if operation.is_error {
+            Color::Error
+        } else {
+            Color::Success
+        };
+        let title = operation_output_title(project_name, &operation.summary.translated());
+        let output = operation.output.translated();
+        let detail: SharedString = output_lines(&output).next().unwrap_or("").into();
+        let opened = operation;
+        div()
+            .id(ElementId::NamedInteger(
+                "background-task-finished".into(),
+                index as u64,
+            ))
+            .h_flex()
+            .w_full()
+            .gap(px(8.))
+            .px(px(8.))
+            .py(px(6.))
+            .rounded_medium()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover_bg))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_operation_output(opened.clone(), cx);
+                this.dismiss_background_tasks(cx);
+            }))
+            .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .v_flex()
+                    .gap(px(2.))
+                    .child(Label::new(title).body().truncate())
+                    .child(
+                        Label::new(detail)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+            )
+            .child(
+                Icon::new(IconName::Maximize)
+                    .size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+    }
+
+    /// Applies an operation update from `project` to the workspace's shared
+    /// operation state: the status bar's running list, the failure banner and
+    /// the finished reports in the corner. `toolbar` is the owning tab's
+    /// toolbar, when the project is open in one.
+    pub(super) fn apply_operation_update(
+        &mut self,
+        project: &Entity<GitProject>,
+        toolbar: Option<&Entity<Toolbar>>,
+        update: &GitOperationUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        let is_running = update.state == GitOperationState::Running;
+        let operation_id = update.id;
+        let project_id = project.entity_id();
+        // A dialog showing this operation has nothing left to show once it
+        // ends: the outcome is reported the way every other outcome is.
+        if !is_running {
+            self.overlays.operation_progress.update(cx, |dialog, cx| {
+                dialog.hide_if(project_id, operation_id, cx);
+            });
+        }
+        // An automatic fetch stays quiet when it works and reports a failure
+        // once, not on every interval.
+        let announce = self.observe_network_operation(project, update, cx);
+        // Everything kept past this event holds the `Message` and translates it
+        // when drawn; only the toasts, which are gone in seconds, are
+        // translated here.
+        let failure = match &update.details {
+            Some(details) => msg!(
+                "workspace.operation.failure",
+                summary = &update.summary,
+                details = details
+            ),
+            None => update.summary.clone(),
+        };
+        // The corner stack is shared by every open repository, so each report
+        // names the one its operation ran in. A clone runs through the current
+        // tab or an empty stand-in, so it is named after its remote instead.
+        let project_name = operation_project_name(project.read(cx).repo_name(), update);
+
+        match update.state {
+            GitOperationState::Running => {
+                self.set_status_message(update.summary.clone(), cx);
+                if update.kind == GitOperationKind::Clone {
+                    if let (Some(url), Some(path), Some(progress)) = (
+                        update.remote_name.as_deref(),
+                        update.worktree_path.as_deref(),
+                        update.progress.clone(),
+                    ) {
+                        self.dialogs.repo_clone_dialog.update(cx, |dialog, cx| {
+                            dialog.set_clone_progress(url, path, progress, cx)
+                        });
+                    }
+                }
+                self.operations.active_git_operation = Some(update.clone());
+                self.operations.active_operations.push(ActiveOperation {
+                    project: project_id,
+                    project_name: project_name.clone(),
+                    update: update.clone(),
+                    started_at: Instant::now(),
+                });
+                // No toast: the status bar reports the operation while it runs,
+                // and the outcome gets one when it finishes.
+            }
+            GitOperationState::Succeeded => {
+                self.operations
+                    .active_operations
+                    .retain(|op| !(op.project == project_id && op.update.id == operation_id));
+                if matches!(
+                    update.kind,
+                    GitOperationKind::Fetch | GitOperationKind::Pull
+                ) {
+                    self.note_fetched(project);
+                }
+                self.set_status_message(update.summary.clone(), cx);
+                if self
+                    .operations
+                    .active_git_operation
+                    .as_ref()
+                    .is_some_and(|op| op.id == operation_id)
+                {
+                    self.operations.active_git_operation = None;
+                }
+                if self
+                    .operations
+                    .last_failed_git_operation
+                    .as_ref()
+                    .is_some_and(|op| update.kind.settles(op.kind))
+                {
+                    self.operations.last_failed_git_operation = None;
+                }
+                // The card in the corner reports the outcome and its output; a
+                // toast would say the same thing a second time, at the other end
+                // of the window.
+                let card_undo = self.take_pending_card_undo(update);
+                let reported = if let Some(details) = update
+                    .details
+                    .as_ref()
+                    .filter(|details| announce && !details.translated().is_empty())
+                {
+                    let id = self.push_operation_output(
+                        project_name,
+                        update.summary.clone(),
+                        details.clone(),
+                        false,
+                        card_undo,
+                        cx,
+                    );
+                    self.schedule_operation_output_auto_hide(id, cx);
+                    true
+                } else {
+                    false
+                };
+                if announce && !reported {
+                    self.show_toast(update.summary.translated(), ToastKind::Success, cx);
+                }
+            }
+            GitOperationState::Failed => {
+                self.operations
+                    .active_operations
+                    .retain(|op| !(op.project == project_id && op.update.id == operation_id));
+                if self
+                    .operations
+                    .active_git_operation
+                    .as_ref()
+                    .is_some_and(|op| op.id == operation_id)
+                {
+                    self.operations.active_git_operation = None;
+                }
+                self.operations.last_failed_git_operation = Some(update.clone());
+                // The operation did not happen, so the reversal it would have
+                // offered must not stay in the stack.
+                if let Some(entry_id) = self.take_pending_card_undo(update) {
+                    self.undo_stack.remove(entry_id);
+                }
+                if announce {
+                    self.set_status_message(failure.clone(), cx);
+                    let error_output = update.details.clone().unwrap_or_else(|| failure.clone());
+                    // The corner card reports it, next to the banner that offers
+                    // the retry; a toast as well would say the same thing a third
+                    // time.
+                    self.push_operation_output(
+                        project_name,
+                        update.summary.clone(),
+                        error_output,
+                        true,
+                        None,
+                        cx,
+                    );
+                }
+            }
+            // Stopped on request: said plainly, with no failure banner or retry,
+            // since nothing went wrong.
+            GitOperationState::Cancelled => {
+                self.operations
+                    .active_operations
+                    .retain(|op| !(op.project == project_id && op.update.id == operation_id));
+                if self
+                    .operations
+                    .active_git_operation
+                    .as_ref()
+                    .is_some_and(|op| op.id == operation_id)
+                {
+                    self.operations.active_git_operation = None;
+                }
+                self.set_status_message(update.summary.clone(), cx);
+                // Cancelled, so there is nothing to reverse.
+                if let Some(entry_id) = self.take_pending_card_undo(update) {
+                    self.undo_stack.remove(entry_id);
+                }
+                if announce {
+                    self.show_toast(update.summary.translated(), ToastKind::Info, cx);
+                }
+            }
+        }
+
+        if let Some(toolbar) = toolbar {
+            toolbar.update(cx, |tb, cx| {
+                tb.set_fetching(is_running && update.kind == GitOperationKind::Fetch, cx);
+                tb.set_pulling(is_running && update.kind == GitOperationKind::Pull, cx);
+                tb.set_pushing(is_running && update.kind.is_push(), cx);
+            });
+        }
+        // The title bar's task count and the open background-task list read
+        // the operation state this update just changed.
+        cx.notify();
     }
 
     /// Adds a finished operation's report to the corner stack and returns the
@@ -126,13 +663,19 @@ impl Workspace {
     }
 
     /// The stack of finished operations in the window's top-right corner,
-    /// newest first. Clicking a card opens the operation's complete output in
-    /// the dialog the status bar opens for a running operation.
+    /// newest first. On the home screen, where there is no status bar, running
+    /// operations sit above them so a clone minimized to the background stays
+    /// visible and opens its details when clicked. Clicking a finished card
+    /// opens the operation's complete output in the dialog the status bar opens
+    /// for a running operation.
     pub(super) fn render_operation_output_cards(
         &self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if self.operations.operation_outputs.is_empty() {
+        let show_running = self.home_shown();
+        if self.operations.operation_outputs.is_empty()
+            && !(show_running && !self.operations.active_operations.is_empty())
+        {
             return None;
         }
 
@@ -145,11 +688,84 @@ impl Workspace {
             .max_w(relative(0.9))
             .v_flex()
             .gap(px(8.));
+        if show_running {
+            for (index, active) in self.operations.active_operations.iter().rev().enumerate() {
+                stack = stack.child(self.render_running_operation_card(active, index, cx));
+            }
+        }
         // Newest on top, so a new report never hides behind the ones before it.
         for output in self.operations.operation_outputs.iter().rev() {
             stack = stack.child(self.render_operation_output_card(output, cx));
         }
         Some(stack.into_any_element())
+    }
+
+    /// One running operation's card, used where there is no status bar to
+    /// report it. Clicking opens its live details.
+    fn render_running_operation_card(
+        &self,
+        active: &ActiveOperation,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let colors = cx.colors().clone();
+        let accent = cx.status().info;
+        // Blending the hover overlay into the surface keeps the card opaque;
+        // see `render_operation_output_card`.
+        let hover_bg = colors
+            .elevated_surface_background
+            .blend(colors.ghost_element_hover);
+        let operation = RunningOperation {
+            project: active.project,
+            id: active.update.id,
+            kind: active.update.kind,
+            summary: active.update.summary.clone(),
+            started_at: active.started_at,
+            remote_name: active.update.remote_name.clone(),
+            branch_name: active.update.branch_name.clone(),
+            worktree_path: active.update.worktree_path.clone(),
+            progress: active.update.progress.clone(),
+        };
+        let summary: SharedString = active.update.summary.translated();
+        let elapsed = format_elapsed(active.started_at.elapsed());
+
+        div()
+            .id(ElementId::NamedInteger(
+                "running-operation-card".into(),
+                index as u64,
+            ))
+            .occlude()
+            .w_full()
+            .h_flex()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(8.))
+            .elevation_3(cx)
+            .border_color(accent)
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover_bg))
+            .tooltip(Tooltip::text(t!("operation_progress.open.tooltip")))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_running_operation(operation.clone(), cx);
+            }))
+            .child(Spinner::new().size(SpinnerSize::Small))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Label::new(summary).body().truncate()),
+            )
+            .child(
+                Label::new(elapsed)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .child(
+                Icon::new(IconName::Maximize)
+                    .size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
     }
 
     /// One finished operation's card, with the bar that counts down the time
@@ -416,6 +1032,18 @@ fn operation_output_title(project_name: &str, summary: &str) -> SharedString {
     format!("{project_name} · {summary}").into()
 }
 
+/// The name a background-task row or report shows for its operation: a clone
+/// is named after the last segment of its remote URL, everything else after
+/// the repository it ran in.
+fn operation_project_name(project_name: &str, update: &GitOperationUpdate) -> String {
+    if update.kind == GitOperationKind::Clone {
+        if let Some(name) = update.remote_name.as_deref().and_then(repo_name_from_url) {
+            return name;
+        }
+    }
+    project_name.to_string()
+}
+
 /// How a retried pull should treat uncommitted changes.
 ///
 /// A pull that ran with autostash is retried with it: the user may have asked
@@ -447,6 +1075,48 @@ mod tests {
             operation_output_title("rgitui", "Pushed 'main' to 'origin/main'").as_ref(),
             "rgitui · Pushed 'main' to 'origin/main'"
         );
+    }
+
+    fn operation_update(kind: GitOperationKind, remote_name: Option<&str>) -> GitOperationUpdate {
+        GitOperationUpdate {
+            id: 1,
+            kind,
+            state: GitOperationState::Running,
+            summary: Message::verbatim("summary"),
+            details: None,
+            remote_name: remote_name.map(str::to_string),
+            branch_name: None,
+            worktree_path: None,
+            retryable: false,
+            pull: None,
+            progress: None,
+            failure: None,
+        }
+    }
+
+    #[test]
+    fn a_clone_is_named_after_the_last_segment_of_its_remote() {
+        let update = operation_update(
+            GitOperationKind::Clone,
+            Some("https://github.com/user/opencode.git"),
+        );
+        assert_eq!(
+            operation_project_name("rgitui", &update),
+            "opencode",
+            "a clone must not borrow the name of the tab it was started from"
+        );
+    }
+
+    #[test]
+    fn a_clone_without_a_usable_remote_falls_back_to_the_project_name() {
+        let update = operation_update(GitOperationKind::Clone, None);
+        assert_eq!(operation_project_name("rgitui", &update), "rgitui");
+    }
+
+    #[test]
+    fn other_operations_keep_the_repository_name() {
+        let update = operation_update(GitOperationKind::Fetch, Some("origin"));
+        assert_eq!(operation_project_name("rgitui", &update), "rgitui");
     }
 
     fn attempt(local_changes: PullLocalChanges) -> Option<PullAttempt> {

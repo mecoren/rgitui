@@ -9,8 +9,8 @@ use gpui::{AppContext, Context, Entity};
 use rgitui_ai::{AiEvent, AiGenerator, GenerationId};
 use rgitui_diff::{ConflictResolution, DiffOperation, DiffSource, DiffViewer, DiffViewerEvent};
 use rgitui_git::{
-    CommitCheckout, CommitInfo, GitOperationKind, GitOperationState, GitProject, GitProjectEvent,
-    RebaseEntryAction, RebasePlanEntry, Signature,
+    CommitCheckout, CommitInfo, GitOperationKind, GitProject, GitProjectEvent, RebaseEntryAction,
+    RebasePlanEntry, Signature,
 };
 use rgitui_graph::{GraphView, GraphViewEvent, WorktreeGraphInfo};
 use rgitui_i18n::msg;
@@ -31,8 +31,8 @@ use crate::{
 };
 
 use super::{
-    ActiveOperation, AiGenerationTarget, BottomPanelMode, PendingCardUndo, UndoAction,
-    ViewCacheKey, ViewCaches, Workspace,
+    AiGenerationTarget, BottomPanelMode, PendingCardUndo, UndoAction, ViewCacheKey, ViewCaches,
+    Workspace,
 };
 
 pub(super) fn build_worktree_graph_infos(
@@ -1622,166 +1622,7 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                 } // end prewarm gate
             }
             GitProjectEvent::OperationUpdated(update) => {
-                let is_running = update.state == GitOperationState::Running;
-                let operation_id = update.id;
-                // A dialog showing this operation has nothing left to show once
-                // it ends: the outcome is reported the way every other outcome
-                // is.
-                if !is_running {
-                    let project_id = project.entity_id();
-                    this.overlays.operation_progress.update(cx, |dialog, cx| {
-                        dialog.hide_if(project_id, operation_id, cx);
-                    });
-                }
-                // An automatic fetch stays quiet when it works and reports a
-                // failure once, not on every interval.
-                let announce = this.observe_network_operation(&project, update, cx);
-                // Everything kept past this event holds the `Message` and
-                // translates it when drawn; only the toasts, which are gone in
-                // seconds, are translated here.
-                let failure = match &update.details {
-                    Some(details) => msg!(
-                        "workspace.operation.failure",
-                        summary = &update.summary,
-                        details = details
-                    ),
-                    None => update.summary.clone(),
-                };
-                // The corner stack is shared by every open repository, so each
-                // report names the one its operation ran in.
-                let project_name = project.read(cx).repo_name().to_string();
-
-                match update.state {
-                    GitOperationState::Running => {
-                        this.set_status_message(update.summary.clone(), cx);
-                        this.operations.active_git_operation = Some(update.clone());
-                        this.operations.active_operations.push(ActiveOperation {
-                            project: project.entity_id(),
-                            update: update.clone(),
-                            started_at: Instant::now(),
-                        });
-                        // No toast: the status bar reports the operation while
-                        // it runs, and the outcome gets one when it finishes.
-                    }
-                    GitOperationState::Succeeded => {
-                        this.operations
-                            .active_operations
-                            .retain(|op| op.update.id != operation_id);
-                        if matches!(
-                            update.kind,
-                            rgitui_git::GitOperationKind::Fetch
-                                | rgitui_git::GitOperationKind::Pull
-                        ) {
-                            this.note_fetched(&project);
-                        }
-                        this.set_status_message(update.summary.clone(), cx);
-                        if this
-                            .operations
-                            .active_git_operation
-                            .as_ref()
-                            .is_some_and(|op| op.id == operation_id)
-                        {
-                            this.operations.active_git_operation = None;
-                        }
-                        if this
-                            .operations
-                            .last_failed_git_operation
-                            .as_ref()
-                            .is_some_and(|op| update.kind.settles(op.kind))
-                        {
-                            this.operations.last_failed_git_operation = None;
-                        }
-                        // The card in the corner reports the outcome and its
-                        // output; a toast would say the same thing a second
-                        // time, at the other end of the window.
-                        let card_undo = this.take_pending_card_undo(update);
-                        let reported = if let Some(details) = update
-                            .details
-                            .as_ref()
-                            .filter(|details| announce && !details.translated().is_empty())
-                        {
-                            let id = this.push_operation_output(
-                                project_name,
-                                update.summary.clone(),
-                                details.clone(),
-                                false,
-                                card_undo,
-                                cx,
-                            );
-                            this.schedule_operation_output_auto_hide(id, cx);
-                            true
-                        } else {
-                            false
-                        };
-                        if announce && !reported {
-                            this.show_toast(update.summary.translated(), ToastKind::Success, cx);
-                        }
-                    }
-                    GitOperationState::Failed => {
-                        this.operations
-                            .active_operations
-                            .retain(|op| op.update.id != operation_id);
-                        if this
-                            .operations
-                            .active_git_operation
-                            .as_ref()
-                            .is_some_and(|op| op.id == operation_id)
-                        {
-                            this.operations.active_git_operation = None;
-                        }
-                        this.operations.last_failed_git_operation = Some(update.clone());
-                        // The operation did not happen, so the reversal it
-                        // would have offered must not stay in the stack.
-                        if let Some(entry_id) = this.take_pending_card_undo(update) {
-                            this.undo_stack.remove(entry_id);
-                        }
-                        if announce {
-                            this.set_status_message(failure.clone(), cx);
-                            let error_output =
-                                update.details.clone().unwrap_or_else(|| failure.clone());
-                            // The corner card reports it, next to the banner
-                            // that offers the retry; a toast as well would say
-                            // the same thing a third time.
-                            this.push_operation_output(
-                                project_name,
-                                update.summary.clone(),
-                                error_output,
-                                true,
-                                None,
-                                cx,
-                            );
-                        }
-                    }
-                    // Stopped on request: said plainly, with no failure banner
-                    // or retry, since nothing went wrong.
-                    GitOperationState::Cancelled => {
-                        this.operations
-                            .active_operations
-                            .retain(|op| op.update.id != operation_id);
-                        if this
-                            .operations
-                            .active_git_operation
-                            .as_ref()
-                            .is_some_and(|op| op.id == operation_id)
-                        {
-                            this.operations.active_git_operation = None;
-                        }
-                        this.set_status_message(update.summary.clone(), cx);
-                        // Cancelled, so there is nothing to reverse.
-                        if let Some(entry_id) = this.take_pending_card_undo(update) {
-                            this.undo_stack.remove(entry_id);
-                        }
-                        if announce {
-                            this.show_toast(update.summary.translated(), ToastKind::Info, cx);
-                        }
-                    }
-                }
-
-                toolbar.update(cx, |tb, cx| {
-                    tb.set_fetching(is_running && update.kind == GitOperationKind::Fetch, cx);
-                    tb.set_pulling(is_running && update.kind == GitOperationKind::Pull, cx);
-                    tb.set_pushing(is_running && update.kind.is_push(), cx);
-                });
+                this.apply_operation_update(&project, Some(&toolbar), update, cx);
             }
         }
     })
@@ -4515,17 +4356,30 @@ pub(super) fn subscribe_repo_clone_dialog(
                 // The home screen also exposes Clone, so create a short-lived
                 // project entity when there is no active repository to own the
                 // operation. It is kept alive until the clone task completes.
-                let project = this
-                    .tabs
-                    .get(this.active_tab)
-                    .map(|tab| tab.project.clone())
-                    .unwrap_or_else(|| cx.new(|_| rgitui_git::GitProject::empty_at(path.clone())));
+                let project = match this.tabs.get(this.active_tab) {
+                    Some(tab) => tab.project.clone(),
+                    None => {
+                        let project = cx.new(|_| rgitui_git::GitProject::empty_at(path.clone()));
+                        // There is no tab to subscribe the project, so its
+                        // operation updates are handled here: that is what shows
+                        // a backgrounded clone and its outcome on the home screen.
+                        cx.subscribe(&project, |this, project, event: &GitProjectEvent, cx| {
+                            if let GitProjectEvent::OperationUpdated(update) = event {
+                                this.apply_operation_update(&project, None, update, cx);
+                            }
+                        })
+                        .detach();
+                        project
+                    }
+                };
                 this.show_toast(
                     rgitui_i18n::t!("workspace.clone.started", url = url, path = path.display()),
                     ToastKind::Info,
                     cx,
                 );
                 let dialog = this.dialogs.repo_clone_dialog.clone();
+                let finish_url = url.clone();
+                let finish_path = path.clone();
                 let task = project.update(cx, |proj, cx| proj.clone_repo(&url, &path, cx));
                 cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
                     let _project_keepalive = project;
@@ -4533,9 +4387,25 @@ pub(super) fn subscribe_repo_clone_dialog(
                         Ok(()) => cx
                             .update(|cx| {
                                 this.update(cx, |this, cx| {
-                                    this.open_repo(path.clone(), cx)?;
-                                    this.refresh_active_tab(cx);
-                                    Ok::<(), anyhow::Error>(())
+                                    match this.open_repo(path.clone(), cx) {
+                                        Ok(()) => {
+                                            this.refresh_active_tab(cx);
+                                            Ok::<(), anyhow::Error>(())
+                                        }
+                                        Err(error) => {
+                                            // With the dialog minimized a clone
+                                            // that worked but could not be opened
+                                            // has no other place to report it.
+                                            if !dialog.read(cx).is_visible() {
+                                                this.show_toast(
+                                                    error.to_string(),
+                                                    ToastKind::Error,
+                                                    cx,
+                                                );
+                                            }
+                                            Err(error)
+                                        }
+                                    }
                                 })
                             })
                             .map_err(|error| anyhow::anyhow!(error.to_string()))
@@ -4544,7 +4414,12 @@ pub(super) fn subscribe_repo_clone_dialog(
                     };
                     cx.update(|cx| {
                         dialog.update(cx, |d, cx| {
-                            d.on_clone_finished(outcome.map_err(|e| e.to_string()), cx);
+                            d.on_clone_finished(
+                                &finish_url,
+                                &finish_path,
+                                outcome.map_err(|e| e.to_string()),
+                                cx,
+                            );
                         });
                     });
                 })

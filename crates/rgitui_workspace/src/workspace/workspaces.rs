@@ -464,9 +464,14 @@ impl Workspace {
         self.apply_panel_visibility(visibility, cx);
     }
 
-    /// What Escape does when nothing inside the window took it: leave focus
-    /// mode, or leave the home screen. Returns whether it did either.
+    /// What Escape does when nothing inside the window took it: close the
+    /// background-task list, leave focus mode, or leave the home screen.
+    /// Returns whether it did any of those.
     pub(super) fn escape_layout(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.operations.background_tasks_open {
+            self.dismiss_background_tasks(cx);
+            return true;
+        }
         if self.layout.focus_mode_restore.is_some() {
             self.toggle_focus_mode(cx);
             return true;
