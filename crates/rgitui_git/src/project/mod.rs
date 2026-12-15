@@ -3,6 +3,7 @@ mod auth;
 mod autostash;
 mod bisect;
 mod blame;
+mod cancel;
 #[cfg(feature = "perf")]
 mod census;
 mod content;
@@ -416,8 +417,8 @@ pub struct GitProject {
     /// checkout rather than to whatever is on screen when the failure lands.
     operation_worktrees: std::collections::HashMap<u64, PathBuf>,
     /// The running operations that can be stopped, by id: a commit, whose
-    /// hooks may run for minutes.
-    cancellable_operations: std::collections::HashMap<u64, hooks::HookCancel>,
+    /// hooks may run for minutes, or a clone transfer.
+    cancellable_operations: std::collections::HashMap<u64, cancel::OperationCancel>,
     /// Remote default branch (e.g. "main"), from `refs/remotes/origin/HEAD`.
     default_branch: Option<String>,
     /// Each worktree's commits ahead of and behind the trunk, by path, with
@@ -852,9 +853,10 @@ impl GitProject {
         self.cancellable_operations.contains_key(&id)
     }
 
-    /// Stop operation `id`: a commit's running hook is killed, and the commit
-    /// reports as cancelled unless it was already written. Does nothing for an
-    /// operation that cannot be stopped or has finished.
+    /// Stop operation `id`: a commit's running hook or a clone's git process
+    /// is killed, and the operation reports as cancelled unless it was already
+    /// done. Does nothing for an operation that cannot be stopped or has
+    /// finished.
     pub fn cancel_operation(&self, id: u64) {
         if let Some(cancel) = self.cancellable_operations.get(&id) {
             cancel.cancel();

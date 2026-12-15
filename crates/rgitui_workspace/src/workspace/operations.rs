@@ -110,16 +110,20 @@ impl Workspace {
             return None;
         }
         let colors = cx.colors().clone();
-        let running: Vec<(String, RunningOperation)> = self
+        let running: Vec<(String, RunningOperation, bool)> = self
             .operations
             .active_operations
             .iter()
             .rev()
             .map(|active| {
+                let can_cancel = active
+                    .project
+                    .read(cx)
+                    .can_cancel_operation(active.update.id);
                 (
                     active.project_name.clone(),
                     RunningOperation {
-                        project: active.project,
+                        project: active.project.clone(),
                         id: active.update.id,
                         kind: active.update.kind,
                         summary: active.update.summary.clone(),
@@ -129,6 +133,7 @@ impl Workspace {
                         worktree_path: active.update.worktree_path.clone(),
                         progress: active.update.progress.clone(),
                     },
+                    can_cancel,
                 )
             })
             .collect();
@@ -169,11 +174,14 @@ impl Workspace {
                 list = list.child(Self::background_tasks_header(t!(
                     "background_tasks.running"
                 )));
-                for (index, (project_name, operation)) in running.into_iter().enumerate() {
+                for (index, (project_name, operation, can_cancel)) in
+                    running.into_iter().enumerate()
+                {
                     list = list.child(self.render_background_running_row(
                         index,
                         &project_name,
                         operation,
+                        can_cancel,
                         &colors,
                         cx,
                     ));
@@ -269,6 +277,7 @@ impl Workspace {
         index: usize,
         project_name: &str,
         operation: RunningOperation,
+        can_cancel: bool,
         colors: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -283,6 +292,7 @@ impl Workspace {
                 .unwrap_or_else(|| t!("operation_progress.waiting"))
         });
         let elapsed = format_elapsed(operation.started_at.elapsed());
+        let cancel_target = can_cancel.then(|| (operation.project.clone(), operation.id));
         let opened = operation;
         div()
             .id(ElementId::NamedInteger(
@@ -327,6 +337,24 @@ impl Workspace {
                     .size(LabelSize::XSmall)
                     .color(Color::Muted),
             )
+            .when_some(cancel_target, |row, (project, id)| {
+                row.child(
+                    IconButton::new(
+                        ElementId::NamedInteger("background-task-stop".into(), index as u64),
+                        IconName::X,
+                    )
+                    .size(ButtonSize::Compact)
+                    .style(ButtonStyle::Transparent)
+                    .color(Color::Muted)
+                    .tooltip(t!("background_tasks.stop.tooltip"))
+                    .on_click(cx.listener(
+                        move |_this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            project.update(cx, |project, _| project.cancel_operation(id));
+                        },
+                    )),
+                )
+            })
             .child(
                 Icon::new(IconName::Maximize)
                     .size(IconSize::XSmall)
@@ -452,7 +480,7 @@ impl Workspace {
                 }
                 self.operations.active_git_operation = Some(update.clone());
                 self.operations.active_operations.push(ActiveOperation {
-                    project: project_id,
+                    project: project.clone(),
                     project_name: project_name.clone(),
                     update: update.clone(),
                     started_at: Instant::now(),
@@ -461,9 +489,9 @@ impl Workspace {
                 // and the outcome gets one when it finishes.
             }
             GitOperationState::Succeeded => {
-                self.operations
-                    .active_operations
-                    .retain(|op| !(op.project == project_id && op.update.id == operation_id));
+                self.operations.active_operations.retain(|op| {
+                    !(op.project.entity_id() == project_id && op.update.id == operation_id)
+                });
                 if matches!(
                     update.kind,
                     GitOperationKind::Fetch | GitOperationKind::Pull
@@ -514,9 +542,9 @@ impl Workspace {
                 }
             }
             GitOperationState::Failed => {
-                self.operations
-                    .active_operations
-                    .retain(|op| !(op.project == project_id && op.update.id == operation_id));
+                self.operations.active_operations.retain(|op| {
+                    !(op.project.entity_id() == project_id && op.update.id == operation_id)
+                });
                 if self
                     .operations
                     .active_git_operation
@@ -550,9 +578,9 @@ impl Workspace {
             // Stopped on request: said plainly, with no failure banner or retry,
             // since nothing went wrong.
             GitOperationState::Cancelled => {
-                self.operations
-                    .active_operations
-                    .retain(|op| !(op.project == project_id && op.update.id == operation_id));
+                self.operations.active_operations.retain(|op| {
+                    !(op.project.entity_id() == project_id && op.update.id == operation_id)
+                });
                 if self
                     .operations
                     .active_git_operation
@@ -716,7 +744,7 @@ impl Workspace {
             .elevated_surface_background
             .blend(colors.ghost_element_hover);
         let operation = RunningOperation {
-            project: active.project,
+            project: active.project.clone(),
             id: active.update.id,
             kind: active.update.kind,
             summary: active.update.summary.clone(),

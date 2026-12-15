@@ -349,7 +349,7 @@ impl Workspace {
             .operations
             .active_operations
             .iter()
-            .any(|operation| operation.project == project.entity_id())
+            .any(|operation| operation.project.entity_id() == project.entity_id())
         {
             return;
         }

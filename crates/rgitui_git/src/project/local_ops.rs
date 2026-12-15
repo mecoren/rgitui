@@ -14,7 +14,8 @@ use super::auth::{run_git_network_command_with_config, ssh_to_https};
 use super::autostash::{
     keep_pending_autostash, pending_autostash, restore_autostash, AutostashRestore,
 };
-use super::hooks::{CommitHookKind, CommitHookPlan, HookCancel, Hooks};
+use super::cancel::OperationCancel;
+use super::hooks::{CommitHookKind, CommitHookPlan, Hooks};
 use super::identity::commit_signature;
 use super::signing::{resolve_sign_plan, sign_buffer, GitSigningConfig};
 use super::worktree_patch::{clean_worktree_bytes, smudge_canonical_bytes};
@@ -372,7 +373,7 @@ pub(super) fn commit_in_worktree(
     message: &str,
     options: CommitOptions,
     runtime: &rgitui_settings::GitAuthRuntime,
-    cancel: &HookCancel,
+    cancel: &OperationCancel,
 ) -> Result<(git2::Oid, Option<AutostashRestore>)> {
     let repo = Repository::open(worktree_path)?;
 
@@ -1115,7 +1116,7 @@ impl GitProject {
             cx,
         );
         // Held while the commit runs, so its hooks can be stopped.
-        let cancel = HookCancel::default();
+        let cancel = OperationCancel::default();
         self.cancellable_operations
             .insert(operation_id, cancel.clone());
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -3332,9 +3333,14 @@ impl GitProject {
             progress,
             cx,
         );
+        // Held while the clone runs, so its git process can be stopped.
+        let cancel = OperationCancel::default();
+        self.cancellable_operations
+            .insert(operation_id, cancel.clone());
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let url_inner = url.clone();
             let path_inner = path.clone();
+            let task_cancel = cancel.clone();
             let result: anyhow::Result<()> = cx
                 .background_executor()
                 .spawn(async move {
@@ -3345,6 +3351,9 @@ impl GitProject {
                     let mut attempt_url = original_url.clone();
                     let mut attempt = 0;
                     loop {
+                        if task_cancel.is_cancelled() {
+                            return Err(CloneCancelled.into());
+                        }
                         attempt += 1;
                         // The destination does not exist yet, so git runs from
                         // the current directory; its URL still comes from the
@@ -3354,14 +3363,16 @@ impl GitProject {
                             &["clone", "--", attempt_url.as_str(), path_arg.as_str()],
                             Some(&task_progress),
                             CLONE_CONFIG,
+                            Some(&task_cancel),
                         );
                         let Err(error) = result else {
                             return Ok(());
                         };
-                        // A failed clone can leave a partial destination behind;
-                        // reset it so a retry (or the user's next try) starts
-                        // clean. A non-empty directory that was already there
-                        // belongs to the user and is left alone.
+                        // A failed or stopped clone can leave a partial
+                        // destination behind; reset it so a retry (or the
+                        // user's next try) starts clean. A non-empty directory
+                        // that was already there belongs to the user and is
+                        // left alone.
                         if resettable {
                             let cleaned = if path_existed {
                                 reset_existing_clone_destination(&path_inner)
@@ -3374,8 +3385,14 @@ impl GitProject {
                                     path_inner.display(),
                                     clean_error
                                 );
+                                if task_cancel.is_cancelled() {
+                                    return Err(CloneCancelled.into());
+                                }
                                 return Err(error);
                             }
+                        }
+                        if task_cancel.is_cancelled() {
+                            return Err(CloneCancelled.into());
                         }
                         let retry = attempt < CLONE_ATTEMPTS
                             && resettable
@@ -3407,6 +3424,7 @@ impl GitProject {
                 Ok(()) => {
                     cx.update(|cx| {
                         this.update(cx, |this, cx| {
+                            this.cancellable_operations.remove(&operation_id);
                             this.complete_op(
                                 operation_id,
                                 GitOperationKind::Clone,
@@ -3422,10 +3440,29 @@ impl GitProject {
                     })?;
                     Ok(())
                 }
+                // Stopped by the user: reported as cancelled, and the workspace
+                // gets a typed error so the dialog returns to idle instead of
+                // showing an error.
+                Err(_) if cancel.is_cancelled() => {
+                    cx.update(|cx| {
+                        this.update(cx, |this, cx| {
+                            this.cancellable_operations.remove(&operation_id);
+                            this.cancelled_op(
+                                operation_id,
+                                GitOperationKind::Clone,
+                                msg!("git.clone.cancelled"),
+                                None,
+                                cx,
+                            );
+                        })
+                    })?;
+                    Err(CloneCancelled.into())
+                }
                 Err(e) => {
                     log::error!("clone_repo failed: {}", e);
                     cx.update(|cx| {
                         this.update(cx, |this, cx| {
+                            this.cancellable_operations.remove(&operation_id);
                             this.fail_op_with_error(
                                 operation_id,
                                 GitOperationKind::Clone,
@@ -8790,7 +8827,7 @@ mod commit_tests {
             message,
             options,
             &unsigned(),
-            &HookCancel::default(),
+            &OperationCancel::default(),
         )
         .map(|(oid, _)| oid)
     }
@@ -8832,7 +8869,7 @@ mod commit_tests {
         let head = repo.head_oid();
         install(repo.path(), "pre-commit", "sleep 30");
         staged(&repo, "a.txt", "changed\n");
-        let cancel = HookCancel::default();
+        let cancel = OperationCancel::default();
         cancel.cancel();
 
         let result = commit_in_worktree(
@@ -9060,7 +9097,7 @@ mod commit_tests {
             "second",
             CommitOptions::default(),
             &runtime,
-            &HookCancel::default(),
+            &OperationCancel::default(),
         )
         .unwrap_err();
         assert!(error.to_string().contains("rgitui-no-such-gpg"), "{error}");

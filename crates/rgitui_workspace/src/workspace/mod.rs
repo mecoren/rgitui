@@ -438,8 +438,9 @@ impl FocusedPanel {
 /// Tracks a long-running git operation in progress.
 pub(super) struct ActiveOperation {
     /// The project the operation runs in; operation ids are only unique within
-    /// one.
-    pub project: gpui::EntityId,
+    /// one. Kept as the entity so the operation can be stopped from anywhere
+    /// in the window.
+    pub project: Entity<GitProject>,
     /// The repository the operation runs in, for the background-task list.
     pub project_name: String,
     /// The update that started it: the label, the checkout, and the live output

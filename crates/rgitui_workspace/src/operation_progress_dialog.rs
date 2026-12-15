@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{div, px, App, Context, EntityId, FocusHandle, Render, SharedString, Window};
-use rgitui_git::{GitOperationKind, NetworkProgress};
+use gpui::{div, px, App, Context, Entity, EntityId, FocusHandle, Render, SharedString, Window};
+use rgitui_git::{GitOperationKind, GitProject, NetworkProgress};
 use rgitui_i18n::{t, Message};
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
 use rgitui_ui::{Button, ButtonStyle, IconName, Label, Spinner, SpinnerSize};
@@ -28,7 +28,7 @@ use crate::time::format_elapsed;
 #[derive(Clone)]
 pub struct RunningOperation {
     /// The project the operation belongs to; ids are only unique within one.
-    pub project: EntityId,
+    pub project: Entity<GitProject>,
     pub id: u64,
     pub kind: GitOperationKind,
     pub summary: Message,
@@ -94,7 +94,7 @@ impl OperationProgressDialog {
         let finished = matches!(
             &self.shown,
             Some(OperationProgress::Running(operation))
-                if operation.project == project && operation.id == id
+                if operation.project.entity_id() == project && operation.id == id
         );
         if finished {
             self.dismiss(cx);

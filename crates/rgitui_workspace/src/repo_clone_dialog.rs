@@ -11,7 +11,7 @@ use rgitui_i18n::{key, t};
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
 use rgitui_ui::{
     Button, ButtonSize, ButtonStyle, Icon, IconName, IconSize, Label, Scrollbar, Spinner,
-    SpinnerSize, TextInput, TextInputEvent, Tooltip,
+    SpinnerSize, TextInput, TextInputEvent, TintColor, Tooltip,
 };
 
 use crate::dialog_frame::{field, field_note, Dialog, DIALOG_WIDTH_WIDE};
@@ -23,7 +23,15 @@ const EXPANDED_OUTPUT_LINES: usize = 40;
 
 #[derive(Debug, Clone)]
 pub enum RepoCloneEvent {
-    CloneRepo { url: String, path: PathBuf },
+    CloneRepo {
+        url: String,
+        path: PathBuf,
+    },
+    /// The user asked to stop the clone bound to this dialog.
+    CancelClone {
+        url: String,
+        path: PathBuf,
+    },
     Dismissed,
 }
 
@@ -198,6 +206,20 @@ impl RepoCloneDialog {
         cx.notify();
     }
 
+    /// Asks the workspace to stop the clone this dialog is bound to.
+    fn cancel_clone(&mut self, cx: &mut Context<Self>) {
+        if !self.cloning {
+            return;
+        }
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        cx.emit(RepoCloneEvent::CancelClone {
+            url: target.url,
+            path: target.path,
+        });
+    }
+
     /// Gives the dialog the live output handle of the clone it started, so the
     /// status row's progress bar can follow it. Ignored for a clone this dialog
     /// is not showing.
@@ -250,6 +272,25 @@ impl RepoCloneDialog {
         self.path_editor.update(cx, |e, cx| {
             e.set_text(path.to_string_lossy().into_owned(), cx)
         });
+        cx.notify();
+    }
+
+    /// Report that the user stopped this clone: the dialog goes back to idle
+    /// with the URL and path kept, ready to start again, and no error is shown.
+    pub fn on_clone_cancelled(&mut self, url: &str, path: &Path, cx: &mut Context<Self>) {
+        let bound = self
+            .target
+            .as_ref()
+            .is_some_and(|target| target.url == url && target.path == path);
+        if !bound {
+            return;
+        }
+        self.cloning = false;
+        self.target = None;
+        self.progress = None;
+        self.started_at = None;
+        self.reset_output_view();
+        self.error = None;
         cx.notify();
     }
 
@@ -553,10 +594,20 @@ impl Render for RepoCloneDialog {
             dialog = dialog.child(details);
         }
 
-        // While the clone runs the footer offers the in-place details and a way
-        // to hand it to the background; dismissing keeps it running either way.
+        // While the clone runs the footer offers a way to stop it, the
+        // in-place details and a way to hand it to the background; dismissing
+        // keeps it running either way.
         if self.cloning {
             dialog = dialog
+                .button(
+                    Button::new("stop-clone", t!("clone_dialog.stop"))
+                        .size(ButtonSize::Default)
+                        .style(ButtonStyle::Tinted(TintColor::Error))
+                        .color(Color::Error)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.cancel_clone(cx);
+                        })),
+                )
                 .button(
                     Button::new("view-clone-details", details_label)
                         .size(ButtonSize::Default)

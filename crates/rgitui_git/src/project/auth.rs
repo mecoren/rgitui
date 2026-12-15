@@ -3,6 +3,7 @@ use rgitui_i18n::Message;
 use rgitui_settings::{current_git_auth_runtime, GitAuthRuntime, GitProviderRuntime};
 
 use super::argsafe::sh_quote;
+use super::cancel::{CancellableProcess, OperationCancel};
 use super::failure::{failure, AuthFailure, AuthFailureReason, AuthTransport, OperationFailure};
 use crate::progress::StderrCapture;
 use crate::NetworkProgress;
@@ -26,17 +27,19 @@ pub(crate) fn run_git_network_command(
     args: &[&str],
     progress: Option<&NetworkProgress>,
 ) -> Result<Option<String>> {
-    run_git_network_command_with_config(repo_path, args, progress, &[])
+    run_git_network_command_with_config(repo_path, args, progress, &[], None)
 }
 
 /// [`run_git_network_command`] with extra `-c` settings for this command,
 /// applied after the defaults so they take precedence (for example HTTP/1.1
-/// or a longer inactivity window for a large clone).
+/// or a longer inactivity window for a large clone), and an optional cancel
+/// token that kills the running git process when the operation is stopped.
 pub(crate) fn run_git_network_command_with_config(
     repo_path: &Path,
     args: &[&str],
     progress: Option<&NetworkProgress>,
     extra_config: &[(&str, &str)],
+    cancel: Option<&OperationCancel>,
 ) -> Result<Option<String>> {
     let auth = current_git_auth_runtime();
     let remote_url = resolve_remote_url(repo_path, args);
@@ -50,28 +53,35 @@ pub(crate) fn run_git_network_command_with_config(
         false,
         progress,
         extra_config,
+        cancel,
     );
 
     // --- If SSH auth failed, retry with HTTPS rewriting ---
     let (result, effective_url) = match result {
-        Err(e) if is_ssh_auth_error(&e.to_string()) => match remote_url.as_deref() {
-            Some(url) if is_ssh_url(url) && can_use_https(repo_path, &auth, url) => {
-                log::info!("SSH auth failed, retrying with HTTPS rewriting for {}", url);
-                (
-                    run_git_command(
-                        repo_path,
-                        args,
-                        &auth,
-                        &remote_url,
-                        true,
-                        progress,
-                        extra_config,
-                    ),
-                    ssh_to_https(url),
-                )
+        Err(e)
+            if !cancel.is_some_and(OperationCancel::is_cancelled)
+                && is_ssh_auth_error(&e.to_string()) =>
+        {
+            match remote_url.as_deref() {
+                Some(url) if is_ssh_url(url) && can_use_https(repo_path, &auth, url) => {
+                    log::info!("SSH auth failed, retrying with HTTPS rewriting for {}", url);
+                    (
+                        run_git_command(
+                            repo_path,
+                            args,
+                            &auth,
+                            &remote_url,
+                            true,
+                            progress,
+                            extra_config,
+                            cancel,
+                        ),
+                        ssh_to_https(url),
+                    )
+                }
+                _ => (Err(e), remote_url.clone()),
             }
-            _ => (Err(e), remote_url.clone()),
-        },
+        }
         other => (other, remote_url.clone()),
     };
 
@@ -193,6 +203,7 @@ fn run_git_command(
     force_https: bool,
     progress: Option<&NetworkProgress>,
     extra_config: &[(&str, &str)],
+    cancel: Option<&OperationCancel>,
 ) -> Result<Option<String>> {
     // Bound network inactivity for both HTTP and SSH transports. Git still owns
     // the child process, but these limits prevent a dead peer from hanging an
@@ -259,19 +270,22 @@ fn run_git_command(
         cmd.args(rest);
     }
 
-    let (status, stdout_bytes, stderr_text) = match progress {
-        Some(sink) => run_with_progress(cmd, sink)
+    let outcome = match progress {
+        Some(sink) => run_with_progress(cmd, sink, cancel)
             .with_context(|| format!("Failed to run system git command: git {}", args.join(" ")))?,
         None => {
             let output = cmd.output().with_context(|| {
                 format!("Failed to run system git command: git {}", args.join(" "))
             })?;
-            (
+            Some((
                 output.status,
                 output.stdout,
                 String::from_utf8_lossy(&output.stderr).into_owned(),
-            )
+            ))
         }
+    };
+    let Some((status, stdout_bytes, stderr_text)) = outcome else {
+        anyhow::bail!("git {} was cancelled", args.join(" "));
     };
 
     let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
@@ -300,7 +314,8 @@ fn run_git_command(
 }
 
 /// Runs `cmd` with its stderr read line by line into `progress`, and returns
-/// the exit status, stdout and the command's output once it exits.
+/// the exit status, stdout and the command's output once it exits, or `None`
+/// when `cancel` stopped it.
 ///
 /// Progress updates (carriage-return terminated) only go to `progress`; the
 /// returned text keeps the newline-terminated lines, indentation included, so
@@ -311,12 +326,26 @@ fn run_git_command(
 fn run_with_progress(
     mut cmd: Command,
     progress: &NetworkProgress,
-) -> std::io::Result<(std::process::ExitStatus, Vec<u8>, String)> {
-    let mut child = cmd
-        .stdin(Stdio::null())
+    cancel: Option<&OperationCancel>,
+) -> std::io::Result<Option<(std::process::ExitStatus, Vec<u8>, String)>> {
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    if cancel.is_some_and(OperationCancel::is_cancelled) {
+        return Ok(None);
+    }
+    let mut child = match cancel {
+        Some(cancel) => {
+            let (child, process) = CancellableProcess::spawn(cmd)?;
+            if !cancel.begin(process.clone()) {
+                process.kill();
+                let _ = child.wait_with_output();
+                return Ok(None);
+            }
+            child
+        }
+        None => cmd.spawn()?,
+    };
     let mut stderr_pipe = child
         .stderr
         .take()
@@ -334,9 +363,16 @@ fn run_with_progress(
         }
         capture.finish()
     });
-    let output = child.wait_with_output()?;
+    let output = child.wait_with_output();
+    if let Some(cancel) = cancel {
+        cancel.end();
+    }
     let stderr = reader.join().unwrap_or_default();
-    Ok((output.status, output.stdout, stderr))
+    if cancel.is_some_and(OperationCancel::is_cancelled) {
+        return Ok(None);
+    }
+    let output = output?;
+    Ok(Some((output.status, output.stdout, stderr)))
 }
 
 fn ssh_command_with_keepalive(key_path: Option<&Path>, alive_count_max: u32) -> String {
@@ -1101,5 +1137,16 @@ mod tests {
         assert!(command.contains("ConnectTimeout=15"));
         assert!(command.contains("ServerAliveInterval=15"));
         assert!(command.contains("ServerAliveCountMax=20"));
+    }
+
+    #[test]
+    fn a_cancelled_operation_starts_no_network_command() {
+        let cancel = OperationCancel::default();
+        cancel.cancel();
+        let progress = NetworkProgress::new();
+        let mut command = Command::new("git");
+        command.arg("--version");
+        let outcome = run_with_progress(command, &progress, Some(&cancel)).unwrap();
+        assert!(outcome.is_none());
     }
 }

@@ -818,6 +818,20 @@ pub struct GitOperationUpdate {
     pub failure: Option<crate::OperationFailure>,
 }
 
+/// The error a clone returns after the user stopped it: nothing failed, and
+/// the workspace can tell the clone dialog to go back to idle instead of
+/// showing an error.
+#[derive(Debug)]
+pub struct CloneCancelled;
+
+impl std::fmt::Display for CloneCancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("clone cancelled")
+    }
+}
+
+impl std::error::Error for CloneCancelled {}
+
 /// What a finished pull was asked to do about uncommitted changes, and whether
 /// they are what stopped it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

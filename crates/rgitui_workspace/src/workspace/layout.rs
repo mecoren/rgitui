@@ -740,7 +740,7 @@ impl Render for Workspace {
                 .active_operations
                 .last()
                 .map(|op| RunningOperation {
-                    project: op.project,
+                    project: op.project.clone(),
                     id: op.update.id,
                     kind: op.update.kind,
                     summary: op.update.summary.clone(),
@@ -767,23 +767,17 @@ impl Render for Workspace {
                 },
             ));
         }
-        // A commit whose hooks are running can be stopped from here.
-        if let Some(id) = self
-            .operations
-            .active_operations
-            .last()
-            .map(|op| op.update.id)
-            .filter(|id| {
-                self.operations
-                    .active_git_operation
-                    .as_ref()
-                    .is_some_and(|op| {
-                        op.id == *id && op.kind == rgitui_git::GitOperationKind::Commit
-                    })
-                    && active_tab.project.read(cx).can_cancel_operation(*id)
-            })
-        {
-            let project = active_tab.project.downgrade();
+        // A running commit hook or clone transfer can be stopped from here.
+        if let Some((project, id)) = self.operations.active_operations.last().and_then(|op| {
+            let active = self
+                .operations
+                .active_git_operation
+                .as_ref()
+                .is_some_and(|active| active.id == op.update.id);
+            (active && op.project.read(cx).can_cancel_operation(op.update.id))
+                .then(|| (op.project.clone(), op.update.id))
+        }) {
+            let project = project.downgrade();
             status_bar = status_bar.on_cancel(move |_, _, cx| {
                 project
                     .update(cx, |project, _| project.cancel_operation(id))

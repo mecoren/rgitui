@@ -4384,8 +4384,8 @@ pub(super) fn subscribe_repo_clone_dialog(
                 cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
                     let _project_keepalive = project;
                     let outcome = match task.await {
-                        Ok(()) => cx
-                            .update(|cx| {
+                        Ok(()) => Some(
+                            cx.update(|cx| {
                                 this.update(cx, |this, cx| {
                                     match this.open_repo(path.clone(), cx) {
                                         Ok(()) => {
@@ -4410,20 +4410,41 @@ pub(super) fn subscribe_repo_clone_dialog(
                             })
                             .map_err(|error| anyhow::anyhow!(error.to_string()))
                             .and_then(|result| result),
-                        Err(error) => Err(error),
+                        ),
+                        // Stopped by the user: the operation update already
+                        // reported it as cancelled; the dialog just goes back
+                        // to idle.
+                        Err(error) if error.is::<rgitui_git::CloneCancelled>() => None,
+                        Err(error) => Some(Err(error)),
                     };
                     cx.update(|cx| {
-                        dialog.update(cx, |d, cx| {
-                            d.on_clone_finished(
+                        dialog.update(cx, |d, cx| match outcome {
+                            Some(outcome) => d.on_clone_finished(
                                 &finish_url,
                                 &finish_path,
                                 outcome.map_err(|e| e.to_string()),
                                 cx,
-                            );
+                            ),
+                            None => d.on_clone_cancelled(&finish_url, &finish_path, cx),
                         });
                     });
                 })
                 .detach();
+            }
+            RepoCloneEvent::CancelClone { url, path } => {
+                let cancel = this
+                    .operations
+                    .active_operations
+                    .iter()
+                    .find(|op| {
+                        op.update.kind == GitOperationKind::Clone
+                            && op.update.remote_name.as_deref() == Some(url.as_str())
+                            && op.update.worktree_path.as_deref() == Some(path.as_path())
+                    })
+                    .map(|op| (op.project.clone(), op.update.id));
+                if let Some((project, id)) = cancel {
+                    project.update(cx, |project, _| project.cancel_operation(id));
+                }
             }
             RepoCloneEvent::Dismissed => {}
         },
