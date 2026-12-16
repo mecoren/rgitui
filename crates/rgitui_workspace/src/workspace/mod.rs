@@ -25,7 +25,7 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{div, Bounds, Context, Entity, EventEmitter, Render, Window, WindowHandle};
 use rgitui_ai::AiGenerator;
-use rgitui_git::{GitOperationKind, GitOperationUpdate, GitProject};
+use rgitui_git::{GitOperationKind, GitOperationUpdate, GitProject, NetworkProgress};
 use rgitui_i18n::Message;
 
 use crate::{ToastKind, ToastLayer};
@@ -449,18 +449,25 @@ pub(super) struct ActiveOperation {
     pub started_at: Instant,
 }
 
-/// One finished git operation's report, drawn as a card in the window's
-/// top-right corner.
+/// One finished git operation's report: a card in the window's top-right
+/// corner and a completed row in the background-task list.
 pub(super) struct OperationOutput {
-    /// Unique within the workspace; keys the card's elements and its timer.
+    /// Unique within the workspace; keys the report's elements and its timer.
     pub id: u64,
-    /// The repository the operation ran in. The corner stack is shared by every
-    /// tab, so a report names its repository at the front of the title.
+    /// The repository the operation ran in. The list and the corner stack are
+    /// shared by every tab, so a report names its repository at the front of
+    /// the title.
     pub project_name: String,
     /// What the operation did, in the words the toast used to report it.
     pub summary: Message,
     pub output: Message,
     pub is_error: bool,
+    /// The live progress the operation reported, kept so its completed row can
+    /// draw the bar it finished at. `None` for operations without one.
+    pub progress: Option<NetworkProgress>,
+    /// Whether the corner card has run its countdown and hidden itself. The
+    /// report itself stays in the background-task list until dismissed.
+    pub card_hidden: bool,
     /// An undo stack entry this operation pushed, offered as a button on the
     /// card so the user does not have to open the command palette.
     pub undo_entry_id: Option<u64>,

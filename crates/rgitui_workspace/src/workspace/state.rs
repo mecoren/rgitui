@@ -150,11 +150,13 @@ pub(crate) struct OperationState {
     /// to sign in; it is retried once an account for that host connects.
     pub auth_retry: Option<GitOperationUpdate>,
     pub active_operations: Vec<ActiveOperation>,
-    /// Reports of finished operations, oldest first, drawn as a stack of cards
-    /// in the window's top-right corner.
+    /// Reports of finished operations, oldest first: drawn as a stack of cards
+    /// in the window's top-right corner and listed in the background-task
+    /// panel. A card leaves the corner after a countdown; its report stays in
+    /// the panel until dismissed or cleared.
     pub operation_outputs: Vec<OperationOutput>,
-    /// The id the next finished operation's report gets. Ids key each card's
-    /// elements and its auto-hide timer.
+    /// The id the next finished operation's report gets. Ids key each report's
+    /// elements in the panel and the corner card, and its auto-hide timer.
     pub next_operation_output_id: u64,
     /// An undo entry waiting for its operation to finish, so the operation's
     /// card can offer an Undo button.

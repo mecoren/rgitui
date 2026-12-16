@@ -6,8 +6,8 @@ use gpui::{
     MouseButton, MouseDownEvent, SharedString,
 };
 use rgitui_git::{
-    GitOperationKind, GitOperationState, GitOperationUpdate, GitProject, PullAttempt,
-    PullLocalChanges,
+    GitOperationKind, GitOperationState, GitOperationUpdate, GitProject, NetworkProgress,
+    PullAttempt, PullLocalChanges,
 };
 use rgitui_i18n::{msg, t, Message};
 use rgitui_theme::{ActiveTheme, Color, StyledExt, ThemeColors};
@@ -25,9 +25,14 @@ use crate::{ToastKind, Toolbar};
 
 use super::{ActiveOperation, OperationOutput, Workspace, OPERATION_OUTPUT_AUTO_HIDE_SECS};
 
-/// How many finished-operation cards stay in the corner. A new one pushes the
-/// oldest out, so a run of operations cannot fill the window.
+/// How many of a finished report's cards stay in the corner at once. A new one
+/// pushes the oldest out, so a run of operations cannot fill the window. The
+/// report itself stays in the background-task list.
 const MAX_OPERATION_OUTPUTS: usize = 5;
+
+/// How many finished operations the background-task list keeps. Older reports
+/// are dropped so a long session's history stays a list rather than a log.
+const MAX_FINISHED_TASKS: usize = 20;
 
 impl Workspace {
     /// Opens the progress dialog for a running operation, from the status bar.
@@ -137,22 +142,28 @@ impl Workspace {
                 )
             })
             .collect();
-        let finished: Vec<(String, FinishedOperation)> = self
+        // Every finished report is listed, including the ones whose card has
+        // already counted down out of the corner. A success stays until the
+        // user dismisses it or clears the finished tasks.
+        let finished: Vec<(u64, String, FinishedOperation, Option<NetworkProgress>)> = self
             .operations
             .operation_outputs
             .iter()
             .rev()
             .map(|output| {
                 (
+                    output.id,
                     output.project_name.clone(),
                     FinishedOperation {
                         summary: output.summary.clone(),
                         output: output.output.clone(),
                         is_error: output.is_error,
                     },
+                    output.progress.clone(),
                 )
             })
             .collect();
+        let has_finished = !finished.is_empty();
 
         let mut list = div()
             .id("background-tasks-list")
@@ -187,15 +198,19 @@ impl Workspace {
                     ));
                 }
             }
-            if !finished.is_empty() {
+            if has_finished {
                 list = list.child(Self::background_tasks_header(t!(
                     "background_tasks.finished"
                 )));
-                for (index, (project_name, operation)) in finished.into_iter().enumerate() {
+                for (index, (id, project_name, operation, progress)) in
+                    finished.into_iter().enumerate()
+                {
                     list = list.child(self.render_background_finished_row(
                         index,
+                        id,
                         &project_name,
                         operation,
+                        progress,
                         &colors,
                         cx,
                     ));
@@ -235,7 +250,7 @@ impl Workspace {
                         })),
                 );
 
-        let card = overlay_card("background-tasks-panel", cx)
+        let mut card = overlay_card("background-tasks-panel", cx)
             .absolute()
             .top(px(6.))
             .right(px(8.))
@@ -243,6 +258,30 @@ impl Workspace {
             .max_w(relative(0.95))
             .child(header)
             .child(scrollable("background-tasks-scroll", list));
+        // Completed tasks stay in the list until this clears them. Clicking it
+        // does not close the panel: running tasks, if any, are still on show.
+        if has_finished {
+            card = card.child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .p_1p5()
+                    .border_t_1()
+                    .border_color(colors.border)
+                    .child(
+                        Button::new(
+                            "background-tasks-clear-finished",
+                            t!("background_tasks.clear_finished"),
+                        )
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Subtle)
+                        .full_width()
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| this.clear_finished_operations(cx),
+                        )),
+                    ),
+            );
+        }
 
         Some(
             div()
@@ -365,8 +404,10 @@ impl Workspace {
     fn render_background_finished_row(
         &self,
         index: usize,
+        id: u64,
         project_name: &str,
         operation: FinishedOperation,
+        progress: Option<NetworkProgress>,
         colors: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -381,18 +422,47 @@ impl Workspace {
         } else {
             Color::Success
         };
+        let fill_color = if operation.is_error {
+            cx.status().error
+        } else {
+            cx.status().success
+        };
         let title = operation_output_title(project_name, &operation.summary.translated());
         let output = operation.output.translated();
         let detail: SharedString = output_lines(&output).next().unwrap_or("").into();
+        // A task that reported progress keeps its bar once finished: filled for
+        // a success, stopped where git gave up for a failure.
+        let bar = progress.and_then(|progress| {
+            let fraction = if operation.is_error {
+                progress.fraction()?
+            } else {
+                1.
+            };
+            Some(
+                div()
+                    .h(px(4.))
+                    .w_full()
+                    .rounded_small()
+                    .overflow_hidden()
+                    .bg(colors.border_variant)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(fraction))
+                            .rounded_small()
+                            .bg(fill_color),
+                    ),
+            )
+        });
         let opened = operation;
         div()
             .id(ElementId::NamedInteger(
                 "background-task-finished".into(),
                 index as u64,
             ))
-            .h_flex()
+            .v_flex()
             .w_full()
-            .gap(px(8.))
+            .gap(px(4.))
             .px(px(8.))
             .py(px(6.))
             .rounded_medium()
@@ -402,26 +472,49 @@ impl Workspace {
                 this.open_operation_output(opened.clone(), cx);
                 this.dismiss_background_tasks(cx);
             }))
-            .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .v_flex()
-                    .gap(px(2.))
-                    .child(Label::new(title).body().truncate())
+                    .h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
                     .child(
-                        Label::new(detail)
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted)
-                            .truncate(),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .v_flex()
+                            .gap(px(2.))
+                            .child(Label::new(title).body().truncate())
+                            .child(
+                                Label::new(detail)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(
+                        Icon::new(IconName::Maximize)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        IconButton::new(
+                            ElementId::NamedInteger("background-task-dismiss".into(), index as u64),
+                            IconName::X,
+                        )
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Transparent)
+                        .color(Color::Muted)
+                        .tooltip(t!("common.dismiss"))
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.dismiss_operation_output(id, cx);
+                            },
+                        )),
                     ),
             )
-            .child(
-                Icon::new(IconName::Maximize)
-                    .size(IconSize::XSmall)
-                    .color(Color::Muted),
-            )
+            .when_some(bar, |row, bar| row.child(bar))
     }
 
     /// Applies an operation update from `project` to the workspace's shared
@@ -463,6 +556,14 @@ impl Workspace {
         // names the one its operation ran in. A clone runs through the current
         // tab or an empty stand-in, so it is named after its remote instead.
         let project_name = operation_project_name(project.read(cx).repo_name(), update);
+        // A terminal update carries no progress handle, so take the one the
+        // running task held: the completed row draws the bar it filled from it.
+        let finished_progress = self
+            .operations
+            .active_operations
+            .iter()
+            .find(|op| op.project.entity_id() == project_id && op.update.id == operation_id)
+            .and_then(|op| op.update.progress.clone());
 
         match update.state {
             GitOperationState::Running => {
@@ -529,6 +630,7 @@ impl Workspace {
                         update.summary.clone(),
                         details.clone(),
                         false,
+                        finished_progress,
                         card_undo,
                         cx,
                     );
@@ -570,6 +672,7 @@ impl Workspace {
                         update.summary.clone(),
                         error_output,
                         true,
+                        finished_progress,
                         None,
                         cx,
                     );
@@ -612,14 +715,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Adds a finished operation's report to the corner stack and returns the
-    /// id its card and timer are keyed on.
+    /// Adds a finished operation's report to the background-task list and the
+    /// corner stack, and returns the id its elements and timer are keyed on.
     pub(super) fn push_operation_output(
         &mut self,
         project_name: String,
         summary: Message,
         output: Message,
         is_error: bool,
+        progress: Option<NetworkProgress>,
         undo_entry_id: Option<u64>,
         cx: &mut Context<Self>,
     ) -> u64 {
@@ -631,18 +735,35 @@ impl Workspace {
             summary,
             output,
             is_error,
+            progress,
+            card_hidden: false,
             undo_entry_id,
         });
-        if self.operations.operation_outputs.len() > MAX_OPERATION_OUTPUTS {
-            let excess = self.operations.operation_outputs.len() - MAX_OPERATION_OUTPUTS;
+        // The list keeps a session's history, but not without end.
+        if self.operations.operation_outputs.len() > MAX_FINISHED_TASKS {
+            let excess = self.operations.operation_outputs.len() - MAX_FINISHED_TASKS;
             self.operations.operation_outputs.drain(..excess);
         }
+        // A card still counting down in the corner: a new one pushes the oldest
+        // off the stack. Its report stays in the list.
+        hide_overflowing_cards(&mut self.operations.operation_outputs);
         cx.notify();
         id
     }
 
-    /// Removes the report `id` once its time is up. An error stays until the
-    /// user dismisses it.
+    /// Clears every finished task from the background-task list, whether its
+    /// corner card is still counting down or already gone.
+    pub(super) fn clear_finished_operations(&mut self, cx: &mut Context<Self>) {
+        if self.operations.operation_outputs.is_empty() {
+            return;
+        }
+        self.operations.operation_outputs.clear();
+        cx.notify();
+    }
+
+    /// Takes the report `id` out of the corner once its time is up. The report
+    /// stays in the background-task list; an error's card stays in the corner
+    /// until the user dismisses it.
     pub(super) fn schedule_operation_output_auto_hide(&mut self, id: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
             cx.background_executor()
@@ -650,14 +771,17 @@ impl Workspace {
                 .await;
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
-                    let is_error = this
+                    let Some(output) = this
                         .operations
                         .operation_outputs
-                        .iter()
+                        .iter_mut()
                         .find(|output| output.id == id)
-                        .is_none_or(|output| output.is_error);
-                    if !is_error {
-                        this.dismiss_operation_output(id, cx);
+                    else {
+                        return;
+                    };
+                    if !output.is_error {
+                        output.card_hidden = true;
+                        cx.notify();
                     }
                 })
                 .ok();
@@ -701,9 +825,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let show_running = self.home_shown();
-        if self.operations.operation_outputs.is_empty()
-            && !(show_running && !self.operations.active_operations.is_empty())
-        {
+        // A report whose card has counted down stays in the background-task
+        // list, but draws nothing in the corner.
+        let has_cards = self
+            .operations
+            .operation_outputs
+            .iter()
+            .any(|output| !output.card_hidden);
+        if !has_cards && !(show_running && !self.operations.active_operations.is_empty()) {
             return None;
         }
 
@@ -723,7 +852,9 @@ impl Workspace {
         }
         // Newest on top, so a new report never hides behind the ones before it.
         for output in self.operations.operation_outputs.iter().rev() {
-            stack = stack.child(self.render_operation_output_card(output, cx));
+            if !output.card_hidden {
+                stack = stack.child(self.render_operation_output_card(output, cx));
+            }
         }
         Some(stack.into_any_element())
     }
@@ -1054,6 +1185,22 @@ impl Workspace {
     }
 }
 
+/// Hides the oldest corner cards until no more than [`MAX_OPERATION_OUTPUTS`]
+/// stay in the corner. The reports themselves are kept: the background-task
+/// list still shows every finished task.
+fn hide_overflowing_cards(outputs: &mut [OperationOutput]) {
+    let mut visible = outputs.iter().filter(|output| !output.card_hidden).count();
+    for output in outputs.iter_mut() {
+        if visible <= MAX_OPERATION_OUTPUTS {
+            break;
+        }
+        if !output.card_hidden {
+            output.card_hidden = true;
+            visible -= 1;
+        }
+    }
+}
+
 /// The corner card's title: the repository the operation ran in, then what it
 /// did. The stack is shared by every open repository, so the name comes first.
 fn operation_output_title(project_name: &str, summary: &str) -> SharedString {
@@ -1193,6 +1340,64 @@ mod tests {
                 true
             ),
             PullLocalChanges::Autostash
+        );
+    }
+
+    fn finished_operation(id: u64) -> OperationOutput {
+        OperationOutput {
+            id,
+            project_name: "rgitui".to_string(),
+            summary: Message::verbatim("summary"),
+            output: Message::verbatim("output"),
+            is_error: false,
+            progress: None,
+            card_hidden: false,
+            undo_entry_id: None,
+        }
+    }
+
+    #[test]
+    fn the_corner_keeps_the_newest_cards_but_the_list_keeps_every_report() {
+        let count = MAX_OPERATION_OUTPUTS + 3;
+        let mut outputs: Vec<OperationOutput> = (0..count as u64).map(finished_operation).collect();
+
+        hide_overflowing_cards(&mut outputs);
+
+        assert_eq!(
+            outputs.len(),
+            count,
+            "hiding a card must not drop its report from the list"
+        );
+        let visible: Vec<u64> = outputs
+            .iter()
+            .filter(|output| !output.card_hidden)
+            .map(|output| output.id)
+            .collect();
+        assert_eq!(
+            visible,
+            (3..count as u64).collect::<Vec<_>>(),
+            "the newest cards stay in the corner"
+        );
+    }
+
+    #[test]
+    fn a_card_that_already_expired_is_not_brought_back() {
+        let mut outputs: Vec<OperationOutput> = (0..MAX_OPERATION_OUTPUTS as u64)
+            .map(finished_operation)
+            .collect();
+        outputs[1].card_hidden = true;
+
+        let next = MAX_OPERATION_OUTPUTS as u64;
+        outputs.push(finished_operation(next));
+        outputs.push(finished_operation(next + 1));
+        hide_overflowing_cards(&mut outputs);
+
+        assert!(
+            outputs[1].card_hidden,
+            "an expired card stays out of the corner when a new task finishes"
+        );
+        assert!(
+            outputs.iter().filter(|output| !output.card_hidden).count() <= MAX_OPERATION_OUTPUTS
         );
     }
 }
