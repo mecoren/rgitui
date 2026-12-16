@@ -4583,6 +4583,9 @@ impl Sidebar {
                             } => {
                                 let key = dir_key.clone();
                                 let w_click = sidebar.clone();
+                                // 目录行只显示被截断的路径片段，悬浮时给出完整路径
+                                let dir_path: SharedString =
+                                    label.trim_end_matches('/').to_string().into();
                                 let mut row = style
                                     .row(
                                         SharedString::from(format!("dir-{dir_key}")),
@@ -4590,6 +4593,7 @@ impl Sidebar {
                                         false,
                                         cursor,
                                     )
+                                    .tooltip(Tooltip::text(dir_path))
                                     .on_click(
                                         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                                             Self::place_cursor(&w_click, nav_index, cx);
