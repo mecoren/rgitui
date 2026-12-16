@@ -54,6 +54,9 @@ pub(crate) struct LayoutState {
     /// Where the right column's tab strip is scrolled, when it is too narrow
     /// for every tab.
     pub right_tab_scroll: gpui::ScrollHandle,
+    /// Where the repository tab strip is scrolled, when the open repositories
+    /// no longer fit across the window.
+    pub project_tab_scroll: gpui::ScrollHandle,
 }
 
 impl LayoutState {

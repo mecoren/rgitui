@@ -658,6 +658,7 @@ impl Workspace {
             content_bounds: Bounds::default(),
             right_panel_bounds: Bounds::default(),
             right_tab_scroll: gpui::ScrollHandle::new(),
+            project_tab_scroll: gpui::ScrollHandle::new(),
         };
         layout.apply(&layout_settings);
 

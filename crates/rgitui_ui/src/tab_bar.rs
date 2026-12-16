@@ -3,8 +3,9 @@ use std::collections::HashMap;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, AnimationExt, AnyElement, App, Bounds, ClickEvent, CursorStyle, Div, ElementId,
-    Entity, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, Window,
+    div, point, px, AnimationExt, AnyElement, App, Bounds, BoxShadow, ClickEvent, CursorStyle, Div,
+    ElementId, Entity, FontWeight, Hsla, Pixels, Point, Render, ScrollHandle, SharedString,
+    Stateful, Window,
 };
 use rgitui_theme::{
     motion, rems_from_px, ActiveTheme, Color, MotionDuration, MotionEasing, StyledExt, ThemeColors,
@@ -12,7 +13,7 @@ use rgitui_theme::{
 };
 use smallvec::SmallVec;
 
-use crate::{IconButton, IconName};
+use crate::{Icon, IconButton, IconName, IconSize, Scrollbar, ScrollbarHover};
 
 /// Argus's navigation mark: one accent bar under the selected tab, sliding to
 /// the next one in 250 ms, rather than each tab drawing its own. The bar spans
@@ -189,12 +190,36 @@ pub fn tab_mark(
     }
 }
 
-fn tab_label_color(active: bool, hovered: bool, colors: &ThemeColors) -> gpui::Hsla {
-    if active || hovered {
-        colors.text
-    } else {
-        colors.text_muted
-    }
+/// Geometry of the card tabs a tab strip is made of: the selected tab is the
+/// raised card, WPS-style, while the others sit flat on the strip with thin
+/// separators between them, like Edge's unselected tabs.
+const TAB_HEIGHT: f32 = 26.0;
+const TAB_BAR_HEIGHT: f32 = 34.0;
+/// The widest a title may draw before it is clipped; hovering the tab then
+/// shows the full path in its tooltip.
+const TAB_TITLE_MAX_WIDTH: f32 = 84.0;
+/// Height of the hairline between two unselected tabs.
+const TAB_SEPARATOR_HEIGHT: f32 = 14.0;
+const TAB_PADDING_X: f32 = 8.0;
+const TAB_GAP: f32 = 4.0;
+/// The trailing slot shared by the change dot and the close button.
+const TAB_SLOT: f32 = 20.0;
+
+/// The soft lift under the active card. The shadow is the theme's scrim
+/// (always black) at a fraction of its strength, so it stays a neutral
+/// shading in dark and light themes alike.
+fn tab_shadow(colors: &ThemeColors) -> Vec<BoxShadow> {
+    let shading = |y: f32, blur: f32, alpha: f32| BoxShadow {
+        color: Hsla {
+            a: alpha,
+            ..colors.scrim_background
+        },
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset: false,
+    };
+    vec![shading(1., 3., 0.12), shading(0., 1., 0.06)]
 }
 
 /// Interactions the tab bar does not draw itself — being dragged, or
@@ -208,9 +233,11 @@ pub struct Tab {
     id: ElementId,
     label: SharedString,
     active: bool,
+    separated: bool,
     dirty: bool,
     unseen: bool,
     closeable: bool,
+    icon: Option<IconName>,
     tooltip: Option<SharedString>,
     on_click: Option<crate::ClickHandler>,
     on_close: Option<crate::ClickHandler>,
@@ -224,9 +251,11 @@ impl Tab {
             id: id.into(),
             label: label.into(),
             active: false,
+            separated: false,
             dirty: false,
             unseen: false,
             closeable: true,
+            icon: None,
             tooltip: None,
             on_click: None,
             on_close: None,
@@ -237,6 +266,13 @@ impl Tab {
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    /// Draw the hairline after the tab. Edge separates its unselected tabs
+    /// with one, including after the last tab in the strip.
+    pub fn separated(mut self, separated: bool) -> Self {
+        self.separated = separated;
         self
     }
 
@@ -254,6 +290,13 @@ impl Tab {
 
     pub fn closeable(mut self, closeable: bool) -> Self {
         self.closeable = closeable;
+        self
+    }
+
+    /// A leading icon, as the document-type icon on a WPS tab. Tabs without
+    /// one stay text-only.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -308,39 +351,46 @@ impl Tab {
 impl RenderOnce for Tab {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.colors();
-        let bg = if self.active {
+
+        let resting_bg = if self.active {
             colors.tab_active_background
         } else {
-            colors.tab_inactive_background
+            // Unselected tabs sit flat on the strip; only the selected one is
+            // a raised card.
+            gpui::transparent_black()
         };
-
-        let label_color = tab_label_color(self.active, false, colors);
-        let hover_label_color = tab_label_color(false, true, colors);
-
-        let active_bg = colors.ghost_element_active;
+        let hover_bg = if self.active {
+            colors.tab_active_background
+        } else {
+            colors.ghost_element_hover
+        };
+        let pressed_bg = if self.active {
+            colors.tab_active_background
+        } else {
+            colors.ghost_element_active
+        };
 
         let mut tab = div()
             .id(self.id.clone())
             .group("tab")
             .relative()
             .h_flex()
-            // Fill the bar so the active indicator sits on the bar's bottom
-            // edge instead of floating a pixel above it.
-            .h_full()
-            .px(px(12.))
-            .gap_1()
-            .bg(bg)
+            .flex_shrink_0()
+            .h(rems_from_px(TAB_HEIGHT))
+            .px(px(TAB_PADDING_X))
+            .gap(px(TAB_GAP))
+            .rounded_medium()
+            .bg(resting_bg)
             .cursor(CursorStyle::PointingHand)
-            .active(move |s| s.bg(active_bg));
+            .active(move |s| s.bg(pressed_bg));
 
-        // Only inactive tabs take the hover background: on the active tab it
-        // would replace the background that marks it as active.
-        if !self.active {
-            tab = tab.hover(|s| s.bg(colors.ghost_element_hover));
+        if self.active {
+            // The active card is the raised one; the shadow lifts it off the
+            // strip the way WPS's white card sits above the coloured band.
+            tab = tab.shadow(tab_shadow(colors));
+        } else {
+            tab = tab.hover(move |s| s.bg(hover_bg));
         }
-
-        // The indicator is always laid out, transparent on inactive tabs, so
-        // its position never changes when the tab becomes active.
 
         if let Some(on_click) = self.on_click {
             tab = tab.on_click(on_click);
@@ -350,78 +400,100 @@ impl RenderOnce for Tab {
             tab = tab.tooltip(crate::Tooltip::text(tooltip));
         }
 
-        // Dirty indicator
-        if self.dirty {
+        // Edge's hairline after an unselected tab. It sits in the middle of
+        // the gap to the next tab (or just past the last one), and steps
+        // aside while the tab is hovered.
+        if self.separated && !self.active {
             tab = tab.child(
                 div()
-                    .w(px(6.))
-                    .h(px(6.))
-                    .rounded_full()
-                    .bg(colors.text_accent),
+                    .absolute()
+                    .right(px(-(TAB_GAP / 2.0 + 0.5)))
+                    .top(px((TAB_HEIGHT - TAB_SEPARATOR_HEIGHT) / 2.))
+                    .w(px(1.))
+                    .h(px(TAB_SEPARATOR_HEIGHT))
+                    .bg(colors.border_strong)
+                    .group_hover("tab", |s| s.opacity(0.)),
             );
         }
 
-        let mut label = div()
+        // Leading icon, as a WPS tab carries its file-type mark.
+        if let Some(icon) = self.icon {
+            tab = tab.child(
+                Icon::new(icon)
+                    .size(IconSize::XSmall)
+                    .color(if self.active {
+                        Color::Accent
+                    } else {
+                        Color::Muted
+                    }),
+            );
+        }
+
+        let label = div()
             .min_w_0()
             .overflow_x_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_size(rems_from_px(TypeSize::BODY))
+            .text_size(rems_from_px(TypeSize::CAPTION))
             .font_weight(if self.active {
-                gpui::FontWeight::MEDIUM
+                FontWeight::MEDIUM
             } else {
-                gpui::FontWeight::NORMAL
+                FontWeight::NORMAL
             })
-            .text_color(label_color)
+            .text_color(colors.text)
             .child(self.label);
-        if !self.active {
-            label = label.group_hover("tab", move |style| style.text_color(hover_label_color));
-        }
 
-        // The active tab's mark fills its label's width on the tab's bottom
-        // edge, painted by the tab itself: a tab is wider than its label (its
-        // padding, its change dot, its close button), and the strip's shared
-        // mark would be hidden behind the tab's own background.
-        let mut label_slot = div()
-            .relative()
+        // The title grows with its text up to `TAB_TITLE_MAX_WIDTH`, then is
+        // ellipsized; the tab's tooltip carries the full path on hover.
+        let label_slot = div()
             .flex()
             .items_center()
             .h_full()
             .min_w_0()
+            .max_w(rems_from_px(TAB_TITLE_MAX_WIDTH))
+            .overflow_x_hidden()
             .child(label);
-        if self.active {
-            label_slot = label_slot.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(px(2.))
-                    .h(px(MARK_HEIGHT))
-                    .rounded(px(2.))
-                    .bg(colors.text_accent),
-            );
-        }
         tab = tab.child(label_slot);
 
         if self.unseen {
             tab = tab.child(
                 div()
                     .flex_shrink_0()
-                    .w(px(6.))
-                    .h(px(6.))
+                    .w(px(5.))
+                    .h(px(5.))
                     .rounded_full()
                     .bg(cx.status().info),
             );
         }
 
-        // Close button (visible on hover or when active)
+        // Closing and unsaved changes share the trailing slot, as on qraft's
+        // editor tabs: a change dot sits there at rest, and hovering the tab
+        // swaps it for the close button in the same spot.
+        let mut slot = div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .size(px(TAB_SLOT));
+
+        if self.dirty {
+            slot = slot.child(
+                div()
+                    .w(px(5.))
+                    .h(px(5.))
+                    .rounded_full()
+                    .bg(colors.text_accent)
+                    .group_hover("tab", |s| s.opacity(0.)),
+            );
+        }
+
         if self.closeable {
-            let is_active = self.active;
             let mut close_btn = IconButton::new(
                 ElementId::Name(format!("{}-close", self.id).into()),
                 IconName::X,
             )
-            .size(crate::ButtonSize::Compact)
+            .size(crate::ButtonSize::None)
             .color(Color::Muted)
             .tooltip(rgitui_i18n::t!("common.close"));
 
@@ -434,15 +506,19 @@ impl RenderOnce for Tab {
                 });
             }
 
-            // Only show close button on hover or when tab is active
-            tab = tab.child(
+            slot = slot.child(
                 div()
-                    .when(!is_active, |el| {
-                        el.invisible().group_hover("tab", |s| s.visible())
-                    })
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .invisible()
+                    .group_hover("tab", |s| s.visible())
                     .child(close_btn),
             );
         }
+        tab = tab.child(slot);
 
         if let Some(drag) = self.drag {
             tab = drag(tab);
@@ -457,10 +533,16 @@ impl RenderOnce for Tab {
 
 /// A horizontal tab bar containing multiple tabs. Each tab marks itself when
 /// it is the active one, so the bar only arranges them.
+#[derive(Default)]
+struct TabBarPointer {
+    hovered: bool,
+}
+
 #[derive(IntoElement)]
 pub struct TabBar {
     tabs: SmallVec<[AnyElement; 4]>,
     end_slot: Option<AnyElement>,
+    scroll: Option<ScrollHandle>,
 }
 
 impl Default for TabBar {
@@ -474,6 +556,7 @@ impl TabBar {
         Self {
             tabs: SmallVec::new(),
             end_slot: None,
+            scroll: None,
         }
     }
 
@@ -486,36 +569,93 @@ impl TabBar {
         self.end_slot = Some(slot.into_any_element());
         self
     }
+
+    /// The strip scrolls sideways with a mouse wheel (Shift+wheel also works,
+    /// as the platform sends it as a horizontal delta) when the tabs overflow
+    /// the bar. `scroll` keeps that position across frames and lets the owner
+    /// bring the active tab back into view.
+    pub fn scroll(mut self, scroll: ScrollHandle) -> Self {
+        self.scroll = Some(scroll);
+        self
+    }
 }
 
 impl RenderOnce for TabBar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll_hover = window.use_keyed_state(
+            ElementId::Name("project-tab-bar-scroll-hover".into()),
+            cx,
+            |_, _| ScrollbarHover::default(),
+        );
+        let (scrollbar_hovered, scrollbar_hover) = {
+            let state = scroll_hover.read(cx);
+            (state.is_hovered(), state.clone())
+        };
+        let pointer = window.use_keyed_state(
+            ElementId::Name("project-tab-bar-pointer".into()),
+            cx,
+            |_, _| TabBarPointer::default(),
+        );
+        let over_bar = pointer.read(cx).hovered;
+        let hover_pointer = pointer.clone();
         let colors = cx.colors();
+        let scroll = self.scroll.unwrap_or_default();
+
+        let mut strip = div()
+            .id("tab-bar-strip")
+            .flex()
+            .flex_row()
+            .items_center()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .px(px(4.))
+            .gap(px(4.))
+            .overflow_x_scroll()
+            .track_scroll(&scroll);
+        for tab in self.tabs {
+            strip = strip.child(tab);
+        }
 
         let mut bar = div()
-            .h_flex()
+            .id("project-tab-bar")
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
             .w_full()
-            .h(rgitui_theme::rems_from_px(30.))
+            .h(rems_from_px(TAB_BAR_HEIGHT))
             .bg(colors.tab_bar_background)
-            .border_b_1()
-            // The bar sits on a near-white surface, where the faint border
-            // the panel strips use would not read as a line.
-            .border_color(colors.border_strong)
-            .overflow_x_hidden();
-
-        // Scrollable tab area
-        let mut tab_area = div().h_flex().h_full().flex_1().min_w_0();
-        for tab in self.tabs {
-            tab_area = tab_area.child(tab);
-        }
-        bar = bar.child(tab_area);
+            .overflow_x_hidden()
+            .child(strip)
+            .on_hover(move |hovered, _window, cx| {
+                let hovered = *hovered;
+                hover_pointer.update(cx, |state, cx| {
+                    if state.hovered == hovered {
+                        return;
+                    }
+                    state.hovered = hovered;
+                    cx.notify();
+                });
+            });
 
         // End slot (e.g., + button)
         if let Some(end) = self.end_slot {
-            bar = bar.child(div().h_flex().px_1().child(end));
+            bar = bar.child(div().h_flex().flex_shrink_0().pr(px(4.)).child(end));
         }
 
-        bar
+        // Like qraft's hover scrollbar: the strip stays clean at rest and
+        // shows its thin horizontal bar while the pointer is over it or on
+        // the bar itself. The overlay's hitbox blocks hover from reaching the
+        // strip behind it, so the bar reports its own hover/drag state.
+        let show_scrollbar = over_bar || scrollbar_hovered;
+        bar.child(
+            div().when(!show_scrollbar, |el| el.invisible()).child(
+                Scrollbar::horizontal("project-tab-scrollbar", scroll)
+                    .overlay()
+                    .track_hover(scrollbar_hover),
+            ),
+        )
     }
 }
 
@@ -524,16 +664,6 @@ mod tests {
     use gpui::{point, size};
 
     use super::*;
-
-    #[test]
-    fn inactive_tab_text_turns_ink_while_the_whole_tab_is_hovered() {
-        let colors = rgitui_theme::argus::dark().colors;
-
-        assert_eq!(tab_label_color(false, false, &colors), colors.text_muted);
-        assert_eq!(tab_label_color(false, true, &colors), colors.text);
-        assert_eq!(tab_label_color(true, false, &colors), colors.text);
-        assert_eq!(tab_label_color(true, true, &colors), colors.text);
-    }
 
     fn strip_bounds(left: f32, width: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(left), px(0.)), size(px(width), px(26.)))
@@ -566,6 +696,45 @@ mod tests {
         assert_eq!(
             mark_spans(&[strip_bounds(0., 0.), strip_bounds(6., 10.)], 8.),
             [(8., 0.)]
+        );
+    }
+
+    #[test]
+    fn the_wheel_scrolls_an_overflowing_tab_strip_sideways() {
+        use gpui::{div, Context, IntoElement, ParentElement, Render, Window};
+        use rgitui_test_support::ViewTest;
+
+        struct Page {
+            scroll: ScrollHandle,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut bar = TabBar::new().scroll(self.scroll.clone());
+                for index in 0..12 {
+                    bar = bar.tab(Tab::new(
+                        ElementId::NamedInteger("test-tab".into(), index),
+                        SharedString::from(format!("repository-name-{index}")),
+                    ));
+                }
+                div()
+                    .size_full()
+                    .v_flex()
+                    .child(div().h(px(30.)))
+                    .child(bar)
+                    .child(div().flex_1().min_h_0().w_full())
+            }
+        }
+
+        let mut view = ViewTest::open(|_, _| Page {
+            scroll: ScrollHandle::new(),
+        });
+        view.simulate_mouse_move(point(px(200.), px(45.)));
+        view.simulate_scroll(point(px(200.), px(45.)), point(px(0.), px(-120.)));
+        let offset = view.read(|page, _| page.scroll.offset().x);
+        assert!(
+            offset < px(0.),
+            "the strip should have scrolled: {offset:?}"
         );
     }
 }

@@ -666,12 +666,15 @@ impl Render for Workspace {
         // the strip only appears once there is a second to switch to; Home
         // and Open Repository live in the title bar either way.
         let show_tab_bar = self.tabs.len() > 1;
-        let mut tab_bar = TabBar::new();
+        let mut tab_bar = TabBar::new().scroll(self.layout.project_tab_scroll.clone());
         let workspace_handle = cx.entity().downgrade();
         for (i, tab) in self.tabs.iter().enumerate() {
             let tab_name: SharedString = tab.name.clone().into();
             let ws = workspace_handle.clone();
             let ws_close = workspace_handle.clone();
+            // Edge draws its hairline after every unselected tab, including
+            // the last one, and never between a tab and the selected card.
+            let separated = i != self.active_tab && i + 1 != self.active_tab;
             let drag = TabDrag {
                 index: i,
                 label: tab_name.clone(),
@@ -682,11 +685,15 @@ impl Render for Workspace {
                     tab_name,
                 )
                 .active(i == self.active_tab)
+                .separated(separated)
                 // The same mark the title bar puts beside the branch: this
                 // repository has uncommitted changes.
                 .dirty(tab.project.read(cx).has_changes())
                 // A worktree changed since the user last looked at it.
                 .unseen(!tab.unseen_worktrees.is_empty())
+                // Every repository tab carries the same folder mark as the
+                // repository name in the title bar.
+                .icon(IconName::Folder)
                 // The full path tells two repositories with the same folder
                 // name apart.
                 .tooltip(tab.effective_repo_path(cx).display().to_string())

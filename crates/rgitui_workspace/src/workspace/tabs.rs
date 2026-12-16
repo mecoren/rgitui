@@ -4,7 +4,8 @@ use gpui::{div, px, Context, IntoElement, SharedString, Window};
 use rgitui_git::GitProject;
 use rgitui_i18n::{msg, t};
 use rgitui_settings::{LayoutSettings, StoredWorkspace};
-use rgitui_theme::{rems_from_px, ActiveTheme, StyledExt, TypeSize};
+use rgitui_theme::{rems_from_px, ActiveTheme, Color, StyledExt, TypeSize};
+use rgitui_ui::{Icon, IconName, IconSize};
 
 use crate::command_palette::CommandContext;
 use crate::{ConfirmAction, ToastKind};
@@ -24,15 +25,27 @@ impl gpui::Render for TabDrag {
         let colors = cx.colors();
         div()
             .h_flex()
-            .h(rems_from_px(30.))
-            .px(px(12.))
+            .h(rems_from_px(26.))
+            .px(px(8.))
+            .gap(px(4.))
             .bg(colors.tab_active_background)
-            .border_1()
-            .border_color(colors.border_variant)
             .rounded_medium()
-            .text_size(rems_from_px(TypeSize::BODY))
+            .text_size(rems_from_px(TypeSize::CAPTION))
             .text_color(colors.text)
-            .child(self.label.clone())
+            .child(
+                Icon::new(IconName::Folder)
+                    .size(IconSize::XSmall)
+                    .color(Color::Accent),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(rems_from_px(84.))
+                    .overflow_x_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(self.label.clone()),
+            )
     }
 }
 
@@ -290,6 +303,9 @@ impl Workspace {
         // The initial sync above already showed the new tab's state, so only
         // which project is in front changes.
         self.active_tab = self.tabs.len() - 1;
+        self.layout
+            .project_tab_scroll
+            .scroll_to_item(self.active_tab);
         self.home_visible = false;
         self.mark_active_project(cx);
         log::info!("open_repo: opened as tab {}", self.tabs.len() - 1);
@@ -312,6 +328,8 @@ impl Workspace {
         }
         let previous = self.active_tab;
         self.active_tab = index;
+        // Keep the active tab visible in a strip that has scrolled sideways.
+        self.layout.project_tab_scroll.scroll_to_item(index);
         if previous != index {
             if let Some(tab) = self.tabs.get(previous) {
                 tab.diff_viewer
@@ -466,6 +484,9 @@ impl Workspace {
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.active_tab = active_after_move(self.active_tab, from, to);
+        self.layout
+            .project_tab_scroll
+            .scroll_to_item(self.active_tab);
         self.mark_active_project(cx);
         self.save_workspace_state(cx);
         cx.notify();
@@ -529,6 +550,9 @@ impl Workspace {
         self.active_tab = snapshot
             .active_repo_index
             .min(self.tabs.len().saturating_sub(1));
+        self.layout
+            .project_tab_scroll
+            .scroll_to_item(self.active_tab);
         self.mark_active_project(cx);
 
         self.refresh_all_tabs_prioritized(cx);

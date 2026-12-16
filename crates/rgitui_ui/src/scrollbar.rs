@@ -189,11 +189,33 @@ impl ScrollableHandle for EstimatedListScroll {
 ///
 /// [`Scrollbar::overlay`] draws it over the content's edge instead, where it
 /// takes no room in the layout.
+///
+/// A bar that should only be visible while its strip is hovered can have the
+/// strip observe [`ScrollbarHover`] through [`Scrollbar::track_hover`]: the
+/// bar marks itself active while the pointer is on its track or thumb, or
+/// while the thumb is being dragged. That keeps the bar shown when the
+/// pointer moves down from the strip onto the overlay itself, whose hitbox
+/// stops hover from reaching the strip behind it.
+#[derive(Clone, Default)]
+pub struct ScrollbarHover(Rc<Cell<bool>>);
+
+impl ScrollbarHover {
+    /// Whether the pointer is on the bar or dragging its thumb.
+    pub fn is_hovered(&self) -> bool {
+        self.0.get()
+    }
+
+    fn set(&self, hovered: bool) {
+        self.0.set(hovered);
+    }
+}
+
 pub struct Scrollbar<H: ScrollableHandle> {
     id: ElementId,
     axis: Axis,
     handle: H,
     overlay: bool,
+    hover: Option<ScrollbarHover>,
 }
 
 /// The strip along the trailing edge of `viewport` that an overlaid scrollbar
@@ -225,6 +247,7 @@ impl<H: ScrollableHandle> Scrollbar<H> {
             axis: Axis::Horizontal,
             handle,
             overlay: false,
+            hover: None,
         }
     }
 
@@ -234,6 +257,7 @@ impl<H: ScrollableHandle> Scrollbar<H> {
             axis: Axis::Vertical,
             handle,
             overlay: false,
+            hover: None,
         }
     }
 
@@ -248,6 +272,13 @@ impl<H: ScrollableHandle> Scrollbar<H> {
     /// as the bar comes and goes.
     pub fn overlay(mut self) -> Self {
         self.overlay = true;
+        self
+    }
+
+    /// Report when the pointer is on this bar or dragging its thumb, so the
+    /// owner can decide whether to draw it (see [`ScrollbarHover`]).
+    pub fn track_hover(mut self, hover: ScrollbarHover) -> Self {
+        self.hover = Some(hover);
         self
     }
 }
@@ -488,6 +519,12 @@ impl<H: ScrollableHandle> Element for Scrollbar<H> {
 
         window.paint_quad(fill(state.track, track_bg));
         if state.empty {
+            if let Some(hover) = &self.hover {
+                if hover.0.get() {
+                    hover.set(false);
+                    cx.notify(window.current_view());
+                }
+            }
             return;
         }
 
@@ -514,6 +551,13 @@ impl<H: ScrollableHandle> Element for Scrollbar<H> {
             thumb_bg
         };
         let active = hovering || drag_state.get().is_some();
+        let reveal = self.hover.clone();
+        if let Some(reveal) = &reveal {
+            if reveal.0.get() != active {
+                reveal.set(active);
+                cx.notify(window.current_view());
+            }
+        }
         let (thumb, radius) = if active {
             (state.thumb_hover, px(3.))
         } else {
@@ -527,9 +571,22 @@ impl<H: ScrollableHandle> Element for Scrollbar<H> {
         {
             let hitbox = state.hitbox.clone();
             let view = window.current_view();
+            let reveal = reveal.clone();
+            let drag_state = drag_state.clone();
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && hitbox.is_hovered(window) != hovering {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let hovered = hitbox.is_hovered(window);
+                if hovered != hovering {
                     cx.notify(view);
+                }
+                if let Some(reveal) = &reveal {
+                    let active = hovered || drag_state.get().is_some();
+                    if reveal.0.get() != active {
+                        reveal.set(active);
+                        cx.notify(view);
+                    }
                 }
             });
         }
@@ -567,6 +624,7 @@ impl<H: ScrollableHandle> Element for Scrollbar<H> {
             let drag_state = drag_state.clone();
             let hitbox = state.hitbox.clone();
             let handle = handle.clone();
+            let reveal = reveal.clone();
             let offset_for_thumb_start = offset_for_thumb_start.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
@@ -588,6 +646,9 @@ impl<H: ScrollableHandle> Element for Scrollbar<H> {
                     let new_offset = offset_for_thumb_start(thumb_start);
                     handle.set_offset(new_offset);
                     drag_state.set(Some(thumb_len / 2.));
+                }
+                if let Some(reveal) = &reveal {
+                    reveal.set(true);
                 }
                 window.refresh();
                 cx.stop_propagation();
@@ -622,6 +683,9 @@ impl<H: ScrollableHandle> Element for Scrollbar<H> {
         {
             let handle = handle.clone();
             let drag_state = drag_state.clone();
+            let hitbox = state.hitbox.clone();
+            let reveal = reveal.clone();
+            let view = window.current_view();
             let drag_phase = if drag_state.get().is_some() {
                 DispatchPhase::Capture
             } else {
@@ -636,6 +700,13 @@ impl<H: ScrollableHandle> Element for Scrollbar<H> {
                 }
                 if drag_state.take().is_some() {
                     handle.drag_ended();
+                    if let Some(reveal) = &reveal {
+                        let active = hitbox.is_hovered(window) || drag_state.get().is_some();
+                        if reveal.0.get() != active {
+                            reveal.set(active);
+                            cx.notify(view);
+                        }
+                    }
                     window.refresh();
                     cx.stop_propagation();
                 }

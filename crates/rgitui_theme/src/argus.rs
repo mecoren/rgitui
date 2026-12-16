@@ -258,7 +258,10 @@ fn theme(name: &str, appearance: Appearance) -> Theme {
 
         title_bar_background: transparent(),
         toolbar_background: transparent(),
-        tab_bar_background: s.control,
+        // The tab strip is a shade of the window ground, so the active tab's
+        // brighter card stands out from it and the inactive cards read as
+        // slightly darker pills, as on WPS's document tabs.
+        tab_bar_background: s.hover,
         tab_active_background: s.control_checked,
         tab_inactive_background: transparent(),
         status_bar_background: transparent(),
