@@ -1283,6 +1283,99 @@ impl SigningMode {
     ];
 }
 
+/// Where the URL-prefix proxy used for GitHub clones comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloneProxyProvider {
+    #[default]
+    GhProxyCom,
+    GhFastTop,
+    Custom,
+}
+
+impl CloneProxyProvider {
+    pub const ALL: &'static [CloneProxyProvider] =
+        &[Self::GhProxyCom, Self::GhFastTop, Self::Custom];
+
+    /// The proxy host shown in the settings and used as the default prefix.
+    pub fn host(self) -> Option<&'static str> {
+        match self {
+            Self::GhProxyCom => Some("gh-proxy.com"),
+            Self::GhFastTop => Some("ghfast.top"),
+            Self::Custom => None,
+        }
+    }
+
+    /// The fixed prefix a built-in proxy uses; `None` for a custom address.
+    pub fn builtin_prefix(self) -> Option<&'static str> {
+        match self {
+            Self::GhProxyCom => Some("https://gh-proxy.com/"),
+            Self::GhFastTop => Some("https://ghfast.top/"),
+            Self::Custom => None,
+        }
+    }
+}
+
+fn strip_prefix_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
+}
+
+/// Validate and normalise a URL-prefix proxy address, for example
+/// `https://gh-proxy.com/`. Returns `None` unless it is an `http://` or
+/// `https://` address with a host.
+pub fn normalize_clone_proxy_prefix(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let rest = strip_prefix_ascii_case(trimmed, "https://")
+        .or_else(|| strip_prefix_ascii_case(trimmed, "http://"))?;
+    if rest.is_empty() || rest.contains('?') || rest.contains('#') {
+        return None;
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if host_port.is_empty() || host_port.starts_with(':') {
+        return None;
+    }
+    let mut prefix = trimmed.to_string();
+    if !prefix.ends_with('/') {
+        prefix.push('/');
+    }
+    Some(prefix)
+}
+
+/// Clone proxy settings for public GitHub repositories.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneProxySettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub provider: CloneProxyProvider,
+    #[serde(default)]
+    pub custom_url: String,
+}
+
+impl CloneProxySettings {
+    /// The prefix a clone should use, or `None` when the proxy is off or the
+    /// custom address is not valid.
+    pub fn effective_prefix(&self) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        match self.provider {
+            CloneProxyProvider::GhProxyCom | CloneProxyProvider::GhFastTop => {
+                self.provider.builtin_prefix().map(str::to_string)
+            }
+            CloneProxyProvider::Custom => normalize_clone_proxy_prefix(&self.custom_url),
+        }
+    }
+}
+
 /// Git authentication and signing settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitSettings {
@@ -1315,6 +1408,9 @@ pub struct GitSettings {
     pub skip_commit_hooks: bool,
     #[serde(default = "default_git_providers")]
     pub providers: Vec<GitProviderSettings>,
+    /// Optional URL-prefix proxy for cloning public GitHub repositories.
+    #[serde(default)]
+    pub clone_proxy: CloneProxySettings,
 }
 
 impl GitSettings {
@@ -1420,6 +1516,9 @@ pub struct GitAuthRuntime {
     pub signing_key: Option<String>,
     pub skip_commit_hooks: bool,
     pub providers: Vec<GitProviderRuntime>,
+    /// Validated URL prefix for cloning public GitHub repositories through a
+    /// proxy, or `None` when the clone proxy is off.
+    pub clone_proxy_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1447,6 +1546,7 @@ impl Default for GitSettings {
             stored_signing_mode: None,
             skip_commit_hooks: false,
             providers: default_git_providers(),
+            clone_proxy: CloneProxySettings::default(),
         }
     }
 }
@@ -2781,6 +2881,7 @@ fn build_auth_runtime(settings: &AppSettings, secrets: &SecretCache) -> AuthRunt
                     use_for_https: provider.use_for_https,
                 })
                 .collect(),
+            clone_proxy_prefix: settings.git.clone_proxy.effective_prefix(),
         },
     }
 }
@@ -2900,6 +3001,117 @@ mod tests {
         let settings: AppSettings =
             serde_json::from_str(r#"{"theme": "dark"}"#).expect("settings parse");
         assert_eq!(settings.commit_search_mode, CommitSearchMode::Filter);
+    }
+
+    #[test]
+    fn an_older_settings_file_has_the_clone_proxy_off() {
+        let settings: AppSettings =
+            serde_json::from_str(r#"{"theme": "dark"}"#).expect("settings parse");
+        assert!(!settings.git.clone_proxy.enabled);
+        assert_eq!(
+            settings.git.clone_proxy.provider,
+            CloneProxyProvider::GhProxyCom
+        );
+        assert_eq!(settings.git.clone_proxy.effective_prefix(), None);
+    }
+
+    #[test]
+    fn clone_proxy_settings_round_trip_through_json() {
+        let mut settings = AppSettings::default();
+        settings.git.clone_proxy = CloneProxySettings {
+            enabled: true,
+            provider: CloneProxyProvider::GhFastTop,
+            custom_url: "https://mirror.example/".to_string(),
+        };
+        let json = serde_json::to_string(&settings).expect("serialize");
+        let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed.git.clone_proxy, settings.git.clone_proxy);
+        assert_eq!(
+            parsed.git.clone_proxy.effective_prefix().as_deref(),
+            Some("https://ghfast.top/")
+        );
+
+        let custom: CloneProxySettings = serde_json::from_str(
+            r#"{"enabled":true,"provider":"custom","custom_url":"https://mirror.example/base"}"#,
+        )
+        .expect("custom parse");
+        assert_eq!(
+            custom.effective_prefix().as_deref(),
+            Some("https://mirror.example/base/")
+        );
+    }
+
+    #[test]
+    fn disabled_or_invalid_clone_proxies_have_no_effective_prefix() {
+        let mut proxy = CloneProxySettings {
+            enabled: false,
+            provider: CloneProxyProvider::GhProxyCom,
+            custom_url: String::new(),
+        };
+        assert_eq!(proxy.effective_prefix(), None);
+        proxy.enabled = true;
+        assert_eq!(
+            proxy.effective_prefix().as_deref(),
+            Some("https://gh-proxy.com/")
+        );
+        proxy.provider = CloneProxyProvider::Custom;
+        assert_eq!(proxy.effective_prefix(), None);
+        for invalid in [
+            "",
+            "proxy.example.com",
+            "ftp://proxy.example.com/",
+            "https://proxy.example.com/?x=1",
+            "https://proxy.example.com/#frag",
+            "https:///path",
+            "https://:443/",
+        ] {
+            proxy.custom_url = invalid.to_string();
+            assert_eq!(proxy.effective_prefix(), None, "{invalid}");
+        }
+        proxy.custom_url = "  https://proxy.example.com/base  ".to_string();
+        assert_eq!(
+            proxy.effective_prefix().as_deref(),
+            Some("https://proxy.example.com/base/")
+        );
+    }
+
+    #[test]
+    fn clone_proxy_normalization_accepts_http_paths_and_userinfo() {
+        assert_eq!(
+            normalize_clone_proxy_prefix("HTTP://proxy.example.com"),
+            Some("HTTP://proxy.example.com/".to_string())
+        );
+        assert_eq!(
+            normalize_clone_proxy_prefix("https://user:pass@proxy.example.com"),
+            Some("https://user:pass@proxy.example.com/".to_string())
+        );
+        assert_eq!(
+            normalize_clone_proxy_prefix("https://proxy.example.com/gh"),
+            Some("https://proxy.example.com/gh/".to_string())
+        );
+        assert_eq!(normalize_clone_proxy_prefix("https://"), None);
+        assert_eq!(
+            normalize_clone_proxy_prefix("https://proxy example.com/"),
+            None
+        );
+    }
+
+    #[test]
+    fn auth_runtime_carries_the_clone_proxy_prefix() {
+        let mut settings = AppSettings::default();
+        settings.git.clone_proxy = CloneProxySettings {
+            enabled: true,
+            provider: CloneProxyProvider::Custom,
+            custom_url: "https://mirror.example".to_string(),
+        };
+        let runtime = build_auth_runtime(&settings, &SecretCache::default());
+        assert_eq!(
+            runtime.git.clone_proxy_prefix.as_deref(),
+            Some("https://mirror.example/")
+        );
+        settings.git.clone_proxy.enabled = false;
+        let runtime = build_auth_runtime(&settings, &SecretCache::default());
+        assert_eq!(runtime.git.clone_proxy_prefix, None);
     }
 
     // ── Credentials ───────────────────────────────────────────────

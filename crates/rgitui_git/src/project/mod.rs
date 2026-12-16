@@ -17,6 +17,7 @@ mod local_ops;
 mod messages;
 mod network;
 mod prompt_diff;
+mod proxy;
 mod rebase;
 mod reflog;
 mod refresh;

@@ -10,13 +10,14 @@ use rgitui_settings::current_git_auth_runtime;
 
 use crate::types::*;
 
-use super::auth::{run_git_network_command_with_config, ssh_to_https};
+use super::auth::run_git_network_command_with_config;
 use super::autostash::{
     keep_pending_autostash, pending_autostash, restore_autostash, AutostashRestore,
 };
 use super::cancel::OperationCancel;
 use super::hooks::{CommitHookKind, CommitHookPlan, Hooks};
 use super::identity::commit_signature;
+use super::proxy::{CloneAttemptPlan, CloneRetry};
 use super::signing::{resolve_sign_plan, sign_buffer, GitSigningConfig};
 use super::worktree_patch::{clean_worktree_bytes, smudge_canonical_bytes};
 use super::{ensure_clean_worktree, head_branch_name, GitProject, GitProjectEvent, RefreshData};
@@ -30,8 +31,14 @@ use super::{ensure_clean_worktree, head_branch_name, GitProject, GitProjectEvent
 /// mid-pack on large repositories, and a longer inactivity window keeps a slow
 /// transfer from being aborted by the default 30-second network guard.
 const CLONE_CONFIG: &[(&str, &str)] = &[("http.version", "HTTP/1.1"), ("http.lowSpeedTime", "300")];
-/// How many times a clone whose transport dropped mid-transfer is attempted.
-const CLONE_ATTEMPTS: u32 = 2;
+/// Clone settings for a proxied attempt. The shorter inactivity window makes a
+/// dead proxy fall back to a direct clone quickly, and clearing the credential
+/// helpers keeps the request to the third-party proxy anonymous and prompt-free.
+const CLONE_PROXY_CONFIG: &[(&str, &str)] = &[
+    ("http.version", "HTTP/1.1"),
+    ("http.lowSpeedTime", "60"),
+    ("credential.helper", ""),
+];
 
 /// Whether a failed clone looks like the transport dropping mid-transfer
 /// rather than a repository, path or credential problem worth reporting as is.
@@ -91,6 +98,21 @@ fn reset_existing_clone_destination(path: &Path) -> std::io::Result<()> {
         } else {
             std::fs::remove_file(entry.path())?;
         }
+    }
+    Ok(())
+}
+
+/// Point an already cloned repository's `origin` back at the URL the user
+/// entered, after a clone made through a proxy URL succeeded.
+fn reset_clone_origin(repo_path: &Path, original_url: &str) -> Result<()> {
+    let output = super::git_command()
+        .current_dir(repo_path)
+        .args(["remote", "set-url", "origin", original_url])
+        .output()
+        .context("Failed to run git remote set-url")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("git remote set-url origin failed: {}", stderr.trim());
     }
     Ok(())
 }
@@ -3348,24 +3370,44 @@ impl GitProject {
                     let path_existed = path_inner.exists();
                     let resettable = clone_destination_is_resettable(&path_inner);
                     let original_url = url_inner.clone();
-                    let mut attempt_url = original_url.clone();
-                    let mut attempt = 0;
+                    let proxy_prefix = current_git_auth_runtime().clone_proxy_prefix;
+                    let mut plan =
+                        CloneAttemptPlan::new(&original_url, proxy_prefix.as_deref());
                     loop {
                         if task_cancel.is_cancelled() {
                             return Err(CloneCancelled.into());
                         }
-                        attempt += 1;
+                        let attempt = plan.current().clone();
+                        let config = if attempt.via_proxy {
+                            CLONE_PROXY_CONFIG
+                        } else {
+                            CLONE_CONFIG
+                        };
                         // The destination does not exist yet, so git runs from
                         // the current directory; its URL still comes from the
                         // command line for credential injection.
                         let result = run_git_network_command_with_config(
                             Path::new("."),
-                            &["clone", "--", attempt_url.as_str(), path_arg.as_str()],
+                            &["clone", "--", attempt.url.as_str(), path_arg.as_str()],
                             Some(&task_progress),
-                            CLONE_CONFIG,
+                            config,
                             Some(&task_cancel),
+                            attempt.via_proxy,
                         );
                         let Err(error) = result else {
+                            // A clone made through a proxy URL must not leave
+                            // the proxy in origin, or every later fetch and push
+                            // would keep using the third-party address.
+                            if attempt.via_proxy {
+                                if let Err(error) =
+                                    reset_clone_origin(&path_inner, &original_url)
+                                {
+                                    log::warn!(
+                                        "clone_repo: cloned through proxy but could not restore origin URL: {}",
+                                        error
+                                    );
+                                }
+                            }
                             return Ok(());
                         };
                         // A failed or stopped clone can leave a partial
@@ -3394,26 +3436,36 @@ impl GitProject {
                         if task_cancel.is_cancelled() {
                             return Err(CloneCancelled.into());
                         }
-                        let retry = attempt < CLONE_ATTEMPTS
-                            && resettable
-                            && clone_transport_interrupted(&error);
-                        if !retry {
+                        let Some(retry) = plan.after_failure(
+                            resettable,
+                            clone_transport_interrupted(&error),
+                        ) else {
                             return Err(error);
-                        }
-                        // Long SSH streams are often cut mid-pack; the retry
-                        // goes over HTTPS when the original URL was SSH, which
-                        // also picks up the HTTP/1.1 settings above.
-                        if attempt == 1 {
-                            if let Some(https) = ssh_to_https(&original_url) {
-                                attempt_url = https;
+                        };
+                        match retry {
+                            CloneRetry::ProxyFailed(next) => {
+                                log::info!(
+                                    "clone_repo: proxy clone failed, retrying directly with {}: {}",
+                                    next.url,
+                                    error
+                                );
+                                task_progress.clear();
+                                let notice = rgitui_i18n::t!("git.clone.proxy_fallback");
+                                task_progress.push(&notice);
+                            }
+                            // Long SSH streams are often cut mid-pack; the
+                            // retry goes over HTTPS when the original URL was
+                            // SSH, which also picks up the HTTP/1.1 settings
+                            // above.
+                            CloneRetry::TransportInterrupted(next) => {
+                                log::info!(
+                                    "clone_repo: transfer interrupted, retrying with {}: {}",
+                                    next.url,
+                                    error
+                                );
+                                task_progress.clear();
                             }
                         }
-                        log::info!(
-                            "clone_repo: transfer interrupted on attempt {}, retrying: {}",
-                            attempt,
-                            error
-                        );
-                        task_progress.clear();
                     }
                 })
                 .await;
@@ -9386,7 +9438,7 @@ mod sparse_checkout_tests {
 mod clone_tests {
     use super::{
         clone_destination_is_resettable, clone_transport_interrupted, remove_partial_clone,
-        reset_existing_clone_destination,
+        reset_clone_origin, reset_existing_clone_destination, CLONE_PROXY_CONFIG,
     };
     use std::path::PathBuf;
 
@@ -9446,6 +9498,43 @@ mod clone_tests {
         assert_eq!(
             std::fs::read_to_string(path.join("keep.txt")).unwrap(),
             "user data"
+        );
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn the_proxy_config_is_anonymous_and_has_the_shorter_timeout() {
+        assert!(CLONE_PROXY_CONFIG.contains(&("credential.helper", "")));
+        assert!(CLONE_PROXY_CONFIG.contains(&("http.lowSpeedTime", "60")));
+    }
+
+    #[test]
+    fn a_proxied_clone_origin_is_restored_to_the_original_url() {
+        let path = temp_path("origin");
+        std::fs::create_dir_all(&path).unwrap();
+        let git = |args: &[&str]| {
+            super::super::git_command()
+                .current_dir(&path)
+                .args(args)
+                .output()
+                .expect("run git")
+        };
+        assert!(git(&["init", "-q"]).status.success());
+        assert!(git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://gh-proxy.com/https://github.com/owner/repo.git",
+        ])
+        .status
+        .success());
+
+        reset_clone_origin(&path, "git@github.com:owner/repo.git").unwrap();
+        let output = git(&["remote", "get-url", "origin"]);
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "git@github.com:owner/repo.git"
         );
         let _ = std::fs::remove_dir_all(&path);
     }

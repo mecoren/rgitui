@@ -27,7 +27,7 @@ pub(crate) fn run_git_network_command(
     args: &[&str],
     progress: Option<&NetworkProgress>,
 ) -> Result<Option<String>> {
-    run_git_network_command_with_config(repo_path, args, progress, &[], None)
+    run_git_network_command_with_config(repo_path, args, progress, &[], None, false)
 }
 
 /// [`run_git_network_command`] with extra `-c` settings for this command,
@@ -40,17 +40,23 @@ pub(crate) fn run_git_network_command_with_config(
     progress: Option<&NetworkProgress>,
     extra_config: &[(&str, &str)],
     cancel: Option<&OperationCancel>,
+    anonymous: bool,
 ) -> Result<Option<String>> {
     let auth = current_git_auth_runtime();
     let remote_url = resolve_remote_url(repo_path, args);
 
+    let first_mode = if anonymous {
+        NetworkAuthMode::Anonymous
+    } else {
+        NetworkAuthMode::Normal
+    };
     // --- First attempt: run as-is (with SSH key / HTTPS token if configured) ---
     let result = run_git_command(
         repo_path,
         args,
         &auth,
         &remote_url,
-        false,
+        first_mode,
         progress,
         extra_config,
         cancel,
@@ -65,13 +71,18 @@ pub(crate) fn run_git_network_command_with_config(
             match remote_url.as_deref() {
                 Some(url) if is_ssh_url(url) && can_use_https(repo_path, &auth, url) => {
                     log::info!("SSH auth failed, retrying with HTTPS rewriting for {}", url);
+                    let mode = if anonymous {
+                        NetworkAuthMode::Anonymous
+                    } else {
+                        NetworkAuthMode::ForceHttps
+                    };
                     (
                         run_git_command(
                             repo_path,
                             args,
                             &auth,
                             &remote_url,
-                            true,
+                            mode,
                             progress,
                             extra_config,
                             cancel,
@@ -193,14 +204,24 @@ fn pack_program_pin(subcommand: &str) -> Option<&'static str> {
     }
 }
 
+/// How a single git command may use rgitui's configured credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NetworkAuthMode {
+    /// Use the SSH key or HTTPS token configured for the remote host.
+    Normal,
+    /// Rewrite an SSH URL to HTTPS and use the HTTPS token.
+    ForceHttps,
+    /// Send no credentials and let no inherited askpass helper answer.
+    Anonymous,
+}
+
 /// Build and execute a single git command.
-/// When `force_https` is true, SSH URLs are rewritten to HTTPS.
 fn run_git_command(
     repo_path: &Path,
     args: &[&str],
     auth: &GitAuthRuntime,
     remote_url: &Option<String>,
-    force_https: bool,
+    auth_mode: NetworkAuthMode,
     progress: Option<&NetworkProgress>,
     extra_config: &[(&str, &str)],
     cancel: Option<&OperationCancel>,
@@ -218,35 +239,45 @@ fn run_git_command(
     );
     let mut cmd = super::git_command();
     cmd.current_dir(repo_path).env("GIT_TERMINAL_PROMPT", "0");
+    if auth_mode == NetworkAuthMode::Anonymous {
+        // Proxy attempts are anonymous: no provider token, askpass helper or
+        // inherited prompt helper may answer for them.
+        cmd.env_remove("GIT_ASKPASS")
+            .env_remove("SSH_ASKPASS")
+            .env_remove("RGITUI_GIT_USER")
+            .env_remove("RGITUI_GIT_TOKEN");
+    }
 
-    if let Some(ref url) = remote_url {
-        if force_https && is_ssh_url(url) {
-            // Rewrite SSH to HTTPS.
-            if let Some((ssh_prefix, https_prefix)) = insteadof_pair(url) {
-                config_args.push(format!("url.{https_prefix}.insteadOf={ssh_prefix}"));
-            }
-            // Inject HTTPS credentials if we have our own.
-            if let Some(https_url) = ssh_to_https(url) {
-                inject_https_credentials(&mut cmd, auth, &https_url);
-            }
-        } else if !force_https {
-            // Normal mode: use SSH key or HTTPS credentials as appropriate.
-            if is_ssh_url(url) {
-                // A large clone can pause for a while on a slow link; keep the
-                // SSH connection alive for as long as the HTTP guard allows
-                // on a clone.
-                let alive_count_max = if args.first().copied() == Some("clone") {
-                    20
+    if auth_mode != NetworkAuthMode::Anonymous {
+        if let Some(url) = remote_url.as_ref() {
+            if auth_mode == NetworkAuthMode::ForceHttps && is_ssh_url(url) {
+                // Rewrite SSH to HTTPS.
+                if let Some((ssh_prefix, https_prefix)) = insteadof_pair(url) {
+                    config_args.push(format!("url.{https_prefix}.insteadOf={ssh_prefix}"));
+                }
+                // Inject HTTPS credentials if we have our own.
+                if let Some(https_url) = ssh_to_https(url) {
+                    inject_https_credentials(&mut cmd, auth, &https_url);
+                }
+            } else if auth_mode == NetworkAuthMode::Normal {
+                // Normal mode: use SSH key or HTTPS credentials as appropriate.
+                if is_ssh_url(url) {
+                    // A large clone can pause for a while on a slow link; keep the
+                    // SSH connection alive for as long as the HTTP guard allows
+                    // on a clone.
+                    let alive_count_max = if args.first().copied() == Some("clone") {
+                        20
+                    } else {
+                        2
+                    };
+                    cmd.env(
+                        "GIT_SSH_COMMAND",
+                        ssh_command_with_keepalive(auth.ssh_key_path.as_deref(), alive_count_max),
+                    );
                 } else {
-                    2
-                };
-                cmd.env(
-                    "GIT_SSH_COMMAND",
-                    ssh_command_with_keepalive(auth.ssh_key_path.as_deref(), alive_count_max),
-                );
-            } else {
-                // HTTPS remote - inject credentials.
-                inject_https_credentials(&mut cmd, auth, url);
+                    // HTTPS remote - inject credentials.
+                    inject_https_credentials(&mut cmd, auth, url);
+                }
             }
         }
     }

@@ -13,6 +13,7 @@
 //!
 //! [`SettingsWindow`]: super::SettingsWindow
 
+use gpui::http_client::{AsyncBody, HttpClient, HttpRequestExt, Method, RedirectPolicy, Request};
 use gpui::prelude::*;
 use gpui::{
     div, point, px, AnimationExt, AnyElement, Bounds, ClickEvent, Context, ElementId, Entity,
@@ -21,8 +22,8 @@ use gpui::{
 use rgitui_ai::catalog::{CatalogSource, ModelInfo};
 use rgitui_i18n::{key, t, tp};
 use rgitui_settings::{
-    config_dir, AiProvider, AutoFetchInterval, Compactness, GraphNodeStyle, GraphStyle,
-    PullLocalChanges, SettingsState,
+    config_dir, normalize_clone_proxy_prefix, AiProvider, AutoFetchInterval, CloneProxyProvider,
+    CloneProxySettings, Compactness, GraphNodeStyle, GraphStyle, PullLocalChanges, SettingsState,
 };
 use rgitui_theme::{motion, ActiveTheme, Color, MotionDuration, MotionEasing, StyledExt};
 use rgitui_ui::{
@@ -31,6 +32,8 @@ use rgitui_ui::{
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::events::SettingsViewEvent;
 use super::{SettingsWindowAction, SettingsWindowActionGlobal};
@@ -408,6 +411,60 @@ fn detect_available_editors() -> Vec<DetectedApp> {
     results
 }
 
+/// How long a clone-proxy latency probe waits for response headers.
+const CLONE_PROXY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The git smart-HTTP request the probe measures; both built-in proxies answer
+/// it, and a failure means the proxy cannot serve a clone either.
+const CLONE_PROXY_PROBE_URL: &str =
+    "https://github.com/octocat/Hello-World.git/info/refs?service=git-upload-pack";
+
+/// The outcome of probing one clone proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProxyLatency {
+    Measuring,
+    Reachable(u64),
+    TimedOut,
+    Failed,
+}
+
+impl ProxyLatency {
+    fn display(self) -> String {
+        match self {
+            Self::Measuring => "…".to_string(),
+            Self::Reachable(ms) => format!("{ms} ms"),
+            Self::TimedOut => t!("settings.clone_proxy.latency_timeout").to_string(),
+            Self::Failed => t!("settings.clone_proxy.latency_failed").to_string(),
+        }
+    }
+}
+
+fn clone_proxy_probe_url(prefix: &str) -> String {
+    format!("{prefix}{CLONE_PROXY_PROBE_URL}")
+}
+
+/// Measure how long the proxy takes to start answering a git clone request.
+/// The caller bounds the wait with [`CLONE_PROXY_PROBE_TIMEOUT`].
+async fn probe_clone_proxy_latency(client: Arc<dyn HttpClient>, prefix: String) -> ProxyLatency {
+    let url = clone_proxy_probe_url(&prefix);
+    let Ok(request) = Request::builder()
+        .method(Method::GET)
+        .uri(&url)
+        .header("User-Agent", concat!("rgitui/", env!("CARGO_PKG_VERSION")))
+        .follow_redirects(RedirectPolicy::FollowAll)
+        .body(AsyncBody::empty())
+    else {
+        return ProxyLatency::Failed;
+    };
+    let started = Instant::now();
+    match client.send(request).await {
+        Ok(response) if response.status().is_success() => {
+            let elapsed = started.elapsed().as_millis();
+            ProxyLatency::Reachable(u64::try_from(elapsed).unwrap_or(u64::MAX))
+        }
+        _ => ProxyLatency::Failed,
+    }
+}
+
 /// The settings view.
 pub struct SettingsView {
     pub(super) active_section: SettingsSection,
@@ -516,6 +573,10 @@ pub struct SettingsView {
     confirm_close_tab: bool,
     auto_check_updates: bool,
     watch_all_worktrees: bool,
+    clone_proxy: CloneProxySettings,
+    clone_proxy_editor: Entity<TextInput>,
+    clone_proxy_latency: BTreeMap<String, ProxyLatency>,
+    clone_proxy_latency_generation: BTreeMap<String, u64>,
     terminal_command_editor: Entity<TextInput>,
     editor_command_editor: Entity<TextInput>,
     detected_terminals: Vec<DetectedApp>,
@@ -721,6 +782,15 @@ impl SettingsView {
             ti
         });
 
+        let clone_proxy_editor = cx.new(|cx| {
+            let mut ti = TextInput::new(cx);
+            ti.set_placeholder_message(key!("settings.clone_proxy.custom_placeholder"));
+            if !settings.git.clone_proxy.custom_url.is_empty() {
+                ti.set_text(&settings.git.clone_proxy.custom_url, cx);
+            }
+            ti
+        });
+
         let detected_terminals = Vec::new();
         let detected_editors = Vec::new();
         let selected_terminal_index = None;
@@ -802,6 +872,16 @@ impl SettingsView {
                 // value persisted or vanished depending on how it arrived.
                 TextInputEvent::Submit | TextInputEvent::Blurred => {
                     this.save_settings(cx);
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe(
+            &clone_proxy_editor,
+            |this: &mut Self, _, event: &TextInputEvent, cx| {
+                if matches!(event, TextInputEvent::Submit | TextInputEvent::Blurred) {
+                    this.commit_clone_proxy_custom(true, cx);
                 }
             },
         )
@@ -895,6 +975,10 @@ impl SettingsView {
             confirm_close_tab: settings.confirm_close_tab,
             auto_check_updates: settings.auto_check_updates,
             watch_all_worktrees: settings.watch_all_worktrees,
+            clone_proxy: settings.git.clone_proxy.clone(),
+            clone_proxy_editor,
+            clone_proxy_latency: BTreeMap::new(),
+            clone_proxy_latency_generation: BTreeMap::new(),
             terminal_command_editor,
             editor_command_editor,
             detected_terminals,
@@ -943,6 +1027,7 @@ impl SettingsView {
             self.confirm_close_tab = s.confirm_close_tab;
             self.auto_check_updates = s.auto_check_updates;
             self.watch_all_worktrees = s.watch_all_worktrees;
+            self.clone_proxy = s.git.clone_proxy.clone();
             self.feedback_generation = self.feedback_generation.wrapping_add(1);
             self.feedback_message = None;
             self.feedback_is_error = false;
@@ -958,6 +1043,11 @@ impl SettingsView {
             .update(cx, |e, cx| e.set_text(&terminal_cmd, cx));
         self.editor_command_editor
             .update(cx, |e, cx| e.set_text(&editor_cmd, cx));
+        let clone_proxy_custom = cx.read_global::<SettingsState, _>(|state, _cx| {
+            state.settings().git.clone_proxy.custom_url.clone()
+        });
+        self.clone_proxy_editor
+            .update(cx, |e, cx| e.set_text(&clone_proxy_custom, cx));
 
         self.recompute_selected_indices(&terminal_cmd, &editor_cmd);
 
@@ -980,6 +1070,13 @@ impl SettingsView {
         // with a provider open; the accounts page does the same above.
         if self.active_section == SettingsSection::Ai {
             self.ai_page_opened(cx);
+        }
+        // When the proxy is on, probe it as soon as the window opens so the
+        // latency is ready by the time the user looks at the General page.
+        // While the proxy is off the card is hidden, so stay offline instead of
+        // contacting third-party proxies the user has not opted into.
+        if self.clone_proxy.enabled {
+            self.measure_clone_proxies(cx);
         }
     }
 
@@ -1089,6 +1186,7 @@ impl SettingsView {
     /// persist all settings. The standalone settings window invokes this on
     /// close so a pasted secret is not silently discarded.
     pub(super) fn commit_pending_edits(&mut self, cx: &mut Context<Self>) {
+        self.commit_clone_proxy_custom(false, cx);
         self.commit_advanced(cx);
         if self.save_settings(cx) {
             self.set_feedback(t!("settings.saved_feedback").to_string(), false, cx);
@@ -1158,6 +1256,7 @@ impl SettingsView {
             state.settings_mut().confirm_close_tab = self.confirm_close_tab;
             state.settings_mut().auto_check_updates = self.auto_check_updates;
             state.settings_mut().watch_all_worktrees = self.watch_all_worktrees;
+            state.settings_mut().git.clone_proxy = self.clone_proxy.clone();
             state.settings_mut().terminal_command = terminal_command.trim().to_string();
             state.settings_mut().editor_command = editor_command.trim().to_string();
             state.save()?;
@@ -1803,6 +1902,252 @@ impl SettingsView {
             })
     }
 
+    // ── Clone proxy ──────────────────────────────────────────────────────
+    fn clone_proxy_latency_for(&self, prefix: &str) -> String {
+        self.clone_proxy_latency
+            .get(prefix)
+            .copied()
+            .unwrap_or(ProxyLatency::Measuring)
+            .display()
+    }
+
+    fn select_clone_proxy_provider(
+        &mut self,
+        provider: CloneProxyProvider,
+        cx: &mut Context<Self>,
+    ) {
+        if self.clone_proxy.provider == provider {
+            return;
+        }
+        self.clone_proxy.provider = provider;
+        if provider == CloneProxyProvider::Custom {
+            let draft = self.clone_proxy_editor.read(cx).text();
+            if let Some(prefix) = normalize_clone_proxy_prefix(draft) {
+                if self.clone_proxy.custom_url != prefix {
+                    self.clone_proxy.custom_url = prefix.clone();
+                    self.clone_proxy_editor
+                        .update(cx, |editor, cx| editor.set_text(&prefix, cx));
+                }
+            }
+        }
+        self.save_settings(cx);
+        if provider == CloneProxyProvider::Custom {
+            if let Some(prefix) = normalize_clone_proxy_prefix(&self.clone_proxy.custom_url) {
+                if !self.clone_proxy_latency.contains_key(&prefix) {
+                    self.measure_clone_proxy_latency(prefix, cx);
+                }
+            }
+        }
+    }
+
+    /// Validate the custom proxy text field. When `probe` is set a valid address
+    /// is also measured; closing the window passes `false` so it does not start
+    /// a request on the way out.
+    fn commit_clone_proxy_custom(&mut self, probe: bool, cx: &mut Context<Self>) {
+        let raw = self.clone_proxy_editor.read(cx).text();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            if self.clone_proxy.provider == CloneProxyProvider::Custom {
+                self.set_feedback(t!("settings.clone_proxy.invalid_url"), true, cx);
+                return;
+            }
+            if !self.clone_proxy.custom_url.is_empty() {
+                self.clone_proxy.custom_url.clear();
+                self.save_settings(cx);
+            }
+            return;
+        }
+        let Some(prefix) = normalize_clone_proxy_prefix(trimmed) else {
+            self.set_feedback(t!("settings.clone_proxy.invalid_url"), true, cx);
+            return;
+        };
+        if raw != prefix {
+            self.clone_proxy_editor
+                .update(cx, |editor, cx| editor.set_text(&prefix, cx));
+        }
+        let changed = self.clone_proxy.custom_url != prefix;
+        self.clone_proxy.custom_url = prefix.clone();
+        if changed {
+            self.save_settings(cx);
+        }
+        if probe {
+            self.measure_clone_proxy_latency(prefix, cx);
+        } else if !changed {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn measure_clone_proxy_latency(&mut self, prefix: String, cx: &mut Context<Self>) {
+        if normalize_clone_proxy_prefix(&prefix).is_none() {
+            return;
+        }
+        let generation = {
+            let next = self
+                .clone_proxy_latency_generation
+                .entry(prefix.clone())
+                .or_insert(0);
+            *next = next.wrapping_add(1);
+            *next
+        };
+        self.clone_proxy_latency
+            .insert(prefix.clone(), ProxyLatency::Measuring);
+        cx.notify();
+        let client = cx.http_client();
+        let probe_prefix = prefix;
+        cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+            let executor = cx.background_executor().clone();
+            let request_prefix = probe_prefix.clone();
+            let probe = executor
+                .spawn(async move { probe_clone_proxy_latency(client, request_prefix).await });
+            let timeout = cx.background_executor().timer(CLONE_PROXY_PROBE_TIMEOUT);
+            let latency = match futures::future::select(Box::pin(probe), Box::pin(timeout)).await {
+                futures::future::Either::Left((latency, _)) => latency,
+                futures::future::Either::Right(((), _)) => ProxyLatency::TimedOut,
+            };
+            this.update(cx, |this, cx| {
+                if this
+                    .clone_proxy_latency_generation
+                    .get(&probe_prefix)
+                    .copied()
+                    != Some(generation)
+                {
+                    return;
+                }
+                this.clone_proxy_latency.insert(probe_prefix, latency);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Start a fresh latency probe for both built-in proxies and for the custom
+    /// address, when one has been entered.
+    pub(super) fn measure_clone_proxies(&mut self, cx: &mut Context<Self>) {
+        let mut prefixes: Vec<String> = CloneProxyProvider::ALL
+            .iter()
+            .filter_map(|provider| provider.builtin_prefix().map(str::to_string))
+            .collect();
+        let draft = self.clone_proxy_editor.read(cx).text();
+        for candidate in [self.clone_proxy.custom_url.as_str(), draft] {
+            if let Some(prefix) = normalize_clone_proxy_prefix(candidate) {
+                if !prefixes.contains(&prefix) {
+                    prefixes.push(prefix);
+                }
+            }
+        }
+        for prefix in prefixes {
+            self.measure_clone_proxy_latency(prefix, cx);
+        }
+    }
+
+    fn render_clone_proxy_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = self.clone_proxy.enabled;
+        let mut card = Self::setting_card(cx).child(
+            div()
+                .h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(Label::new(t!("settings.clone_proxy.title")).title())
+                        .child(
+                            Label::new(t!("settings.clone_proxy.description"))
+                                .caption()
+                                .color(Color::Muted),
+                        ),
+                )
+                .child(
+                    Switch::new("clone-proxy-toggle", enabled).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.clone_proxy.enabled = !this.clone_proxy.enabled;
+                            this.save_settings(cx);
+                            if this.clone_proxy.enabled {
+                                this.measure_clone_proxies(cx);
+                            }
+                        },
+                    )),
+                ),
+        );
+        if !enabled {
+            return card;
+        }
+
+        let custom_prefix = normalize_clone_proxy_prefix(&self.clone_proxy.custom_url);
+        let options: Vec<(CloneProxyProvider, SharedString)> = CloneProxyProvider::ALL
+            .iter()
+            .copied()
+            .map(|provider| {
+                let label = match provider {
+                    CloneProxyProvider::Custom => {
+                        let custom = t!("settings.clone_proxy.custom").to_string();
+                        match custom_prefix.as_deref() {
+                            Some(prefix) => {
+                                let latency = self.clone_proxy_latency_for(prefix);
+                                format!("{custom} · {latency}")
+                            }
+                            None => custom,
+                        }
+                    }
+                    _ => {
+                        let host = provider.host().unwrap_or_default();
+                        let latency = provider
+                            .builtin_prefix()
+                            .map(|prefix| self.clone_proxy_latency_for(prefix))
+                            .unwrap_or_else(|| ProxyLatency::Measuring.display());
+                        format!("{host} · {latency}")
+                    }
+                };
+                (provider, SharedString::from(label))
+            })
+            .collect();
+
+        let mut controls = div().v_flex().w_full().gap(px(10.)).child(
+            div()
+                .h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1().min_w_0().child(self.pill_group(
+                    "clone-proxy-provider",
+                    &options,
+                    self.clone_proxy.provider,
+                    |this, provider, cx| this.select_clone_proxy_provider(provider, cx),
+                    cx,
+                )))
+                .child(
+                    Button::new("clone-proxy-retest", t!("settings.clone_proxy.retest"))
+                        .style(ButtonStyle::Subtle)
+                        .size(ButtonSize::Compact)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.measure_clone_proxies(cx);
+                        })),
+                ),
+        );
+
+        if self.clone_proxy.provider == CloneProxyProvider::Custom {
+            controls = controls.child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .gap(px(4.))
+                    .child(self.clone_proxy_editor.clone())
+                    .child(
+                        Label::new(t!("settings.clone_proxy.custom_hint"))
+                            .caption()
+                            .color(Color::Muted),
+                    ),
+            );
+        }
+        card = card.child(controls);
+        card
+    }
+
     // ── Git section ──────────────────────────────────────────────────────
     // ── General section ─────────────────────────────────────────────────
     fn render_general_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2073,6 +2418,7 @@ impl SettingsView {
                 ),
         );
         section = section.child(watch_card);
+        section = section.child(self.render_clone_proxy_card(cx));
         section = section.child(Self::section_divider(cx));
 
         // External tools card
