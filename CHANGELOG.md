@@ -1,5 +1,69 @@
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-16
+
+A clone and background-task release. Clones run in the background with live
+progress and can be stopped, public GitHub repositories can be cloned through
+an optional mirror proxy, finished operations stay in a background task list,
+repository tabs get a raised-card look, and a silent in-app update now restarts
+the app.
+
+### Added
+
+- **Background task list.** The title bar gains a background-task button with a
+  badge counting running operations. It opens a list of running tasks and
+  recently finished reports; each row names its repository first, and a clone
+  is named after the last segment of its remote URL instead of the tab it was
+  started from. `Escape` or a click outside closes the list.
+- **Run clones in the background with live progress.** The clone dialog can
+  hand a clone off to run in the background and shows a progress bar and the
+  latest git output while cloning, expanding the full live output on request.
+  A clone running in the background can be restored from the task list, and
+  the workspace reports its outcome when it finishes. Clones now use the
+  network command path with HTTP/1.1 and a longer inactivity timeout, resolve
+  credentials from the clone URL itself, keep SSH connections alive longer,
+  and retry once over HTTPS after cleaning a partial destination when a
+  transfer drops mid-flight.
+- **Stop a running clone.** A running clone can be cancelled from the clone
+  dialog, from its row in the background task list, or from the status bar.
+  The running git process and everything it started are killed, the partial
+  destination is cleaned up, and the dialog returns to idle instead of showing
+  an error.
+- **Optional GitHub clone proxy.** *Settings → General → GitHub Clone Proxy*
+  routes clones of public GitHub repositories through a mirror prefix
+  (`gh-proxy.com`, `ghfast.top`, or a custom address). The setting shows the
+  proxy's latency, falls back to a direct clone when the proxy fails, and
+  restores the cloned repository's `origin` to the original URL. Only clones
+  made in rgitui use it; the terminal's git setup is untouched.
+
+### Changed
+
+- **Finished background tasks stay listed.** A finished operation no longer
+  disappears from the background-task panel when its corner card counts down:
+  the report stays with its outcome, the progress bar it filled, and its own
+  dismiss button. The section is labelled *Completed*, a *Clear Completed*
+  button removes every finished report at once, and the list keeps at most
+  twenty reports per session.
+- **Repository tabs restyled.** The selected tab is a raised card while
+  unselected tabs sit flat on the strip with trailing hairline separators,
+  including after the last tab. Tab geometry is smaller, long titles are
+  ellipsized, and the change dot shares the close-button slot: hovering swaps
+  the dot for the close button. Overflowing strips scroll with the wheel and
+  `Shift+wheel`, automatically reveal the active tab, and show a thin
+  horizontal scrollbar only while hovered or dragged.
+
+### Fixed
+
+- **Silent in-app updates restart the app.** The installer was launched and the
+  app quit at once, so Setup's Restart Manager had nothing to close and
+  `/RESTARTAPPLICATIONS` had nothing to bring back, while the only `[Run]`
+  entry that starts the app is skipped in silent mode, leaving the install
+  finished with nothing launched. The updater now asks Setup to restart the
+  app, and a setup file left in the update temp directory by an older build
+  also counts as an in-app update, so the update that installs this fix
+  restarts as well.
+- **Sidebar folder rows show their full path on hover.**
+
 ## [0.6.5] - 2026-12-14
 
 A filtering release. The two lists that show history — the branch table in the
