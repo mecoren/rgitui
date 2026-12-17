@@ -3224,7 +3224,10 @@ impl Render for GraphView {
         let rem_size = window.rem_size();
         let header_h = scaled_px(HEADER_HEIGHT, rem_size);
 
-        if self.total_list_items() == 0 {
+        // With no rows and no search open, keep the compact empty view. While
+        // searching, fall through so the header and search field stay on screen
+        // when the filter matches nothing.
+        if self.total_list_items() == 0 && !self.show_search {
             return div()
                 .id("graph-view")
                 .v_flex()
@@ -4595,9 +4598,28 @@ impl Render for GraphView {
             container = container.child(search_bar);
         }
 
-        container = container
-            .child(list)
-            .child(Scrollbar::vertical("graph-scrollbar", self.scroll_handle.clone()).overlay());
+        if total_list_items == 0 {
+            container =
+                container.child(div().flex_1().flex().items_center().justify_center().child(
+                    // The list is empty while "my commits" reloads it, so
+                    // say it is loading rather than that there is nothing.
+                    if self.loading_more {
+                        Spinner::new()
+                            .size(SpinnerSize::Small)
+                            .label(t!("graph.loading_more"))
+                            .into_any_element()
+                    } else {
+                        Label::new(t!("graph.empty"))
+                            .color(Color::Muted)
+                            .size(LabelSize::Small)
+                            .into_any_element()
+                    },
+                ));
+        } else {
+            container = container.child(list).child(
+                Scrollbar::vertical("graph-scrollbar", self.scroll_handle.clone()).overlay(),
+            );
+        }
 
         if !self.all_commits_loaded && !self.commits.is_empty() {
             let view_load = cx.weak_entity();
