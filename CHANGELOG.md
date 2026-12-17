@@ -1,5 +1,24 @@
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-17
+
+A search-input fix release. Searching with a Chinese IME no longer filters on
+the raw pre-edit pinyin, and the commit graph keeps its header and search
+field visible when a query matches nothing.
+
+### Fixed
+
+- **Search fields wait for IME composition to commit.** Text changes are
+  reported only once an input method finishes a composition (or cancels it),
+  so typing pinyin into the commit graph search, file and branch filters, search
+  panel or command palette no longer filters the list against the temporary
+  pre-edit text. A commit whose result matches the marked text still counts as
+  a change.
+- **The commit graph keeps its header and search field on empty results.** When
+  a search or filter matches nothing, or more history is loading, the title bar
+  and search box remain on screen above the empty-state message, so the query
+  can be edited or cleared in place.
+
 ## [0.6.6] - 2026-12-16
 
 A clone and background-task release. Clones run in the background with live
