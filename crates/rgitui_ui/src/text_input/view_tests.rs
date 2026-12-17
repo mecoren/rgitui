@@ -20,6 +20,7 @@ struct Host {
     outer_undo: usize,
     outer_cancel: usize,
     submits: usize,
+    changes: Vec<String>,
 }
 
 fn primary(key: &str) -> String {
@@ -52,11 +53,14 @@ impl Host {
                 input
             }
         });
-        cx.subscribe(&input, |this: &mut Self, _, event: &TextInputEvent, _| {
-            if let TextInputEvent::Submit = event {
-                this.submits += 1;
-            }
-        })
+        cx.subscribe(
+            &input,
+            |this: &mut Self, _, event: &TextInputEvent, _| match event {
+                TextInputEvent::Submit => this.submits += 1,
+                TextInputEvent::Changed(text) => this.changes.push(text.clone()),
+                TextInputEvent::Blurred => {}
+            },
+        )
         .detach();
         input.update(cx, |input, cx| input.focus(window, cx));
         Self {
@@ -64,6 +68,7 @@ impl Host {
             outer_undo: 0,
             outer_cancel: 0,
             submits: 0,
+            changes: Vec::new(),
         }
     }
 
@@ -459,4 +464,70 @@ body",
         "summary",
         "a value set by the app is not undone"
     );
+}
+
+#[test]
+fn an_ime_composition_reports_changed_only_when_it_commits() {
+    use gpui::EntityInputHandler;
+
+    let mut host = open(Host::single);
+    host.update(|host, window, cx| {
+        host.input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+        })
+    });
+    assert_eq!(text(&host), "zhong");
+    assert!(host.read(|host, _| host.changes.is_empty()));
+
+    host.update(|host, window, cx| {
+        host.input.update(cx, |input, cx| {
+            input.replace_text_in_range(None, "中", window, cx);
+        })
+    });
+    assert_eq!(text(&host), "中");
+    assert_eq!(host.read(|host, _| host.changes.clone()), vec!["中"]);
+}
+
+#[test]
+fn a_composition_committed_unchanged_still_reports_changed() {
+    use gpui::EntityInputHandler;
+
+    // Some IMEs show the candidate as pre-edit text, so committing it does not
+    // change the buffer but must still tell listeners the text is final.
+    let mut host = open(Host::single);
+    host.update(|host, window, cx| {
+        host.input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "中", None, window, cx);
+        })
+    });
+    assert_eq!(text(&host), "中");
+    assert!(host.read(|host, _| host.changes.is_empty()));
+
+    host.update(|host, window, cx| {
+        host.input.update(cx, |input, cx| {
+            input.replace_text_in_range(None, "中", window, cx);
+        })
+    });
+    assert_eq!(text(&host), "中");
+    assert_eq!(host.read(|host, _| host.changes.clone()), vec!["中"]);
+}
+
+#[test]
+fn unmarking_a_composition_reports_its_text() {
+    use gpui::EntityInputHandler;
+
+    let mut host = open(Host::single);
+    host.update(|host, window, cx| {
+        host.input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "日本", None, window, cx);
+        })
+    });
+    assert!(host.read(|host, _| host.changes.is_empty()));
+
+    host.update(|host, window, cx| {
+        host.input
+            .update(cx, |input, cx| input.unmark_text(window, cx))
+    });
+    assert_eq!(text(&host), "日本");
+    assert_eq!(host.read(|host, _| host.changes.clone()), vec!["日本"]);
 }

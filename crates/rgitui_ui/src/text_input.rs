@@ -34,6 +34,8 @@ use element::{TextElement, TextLayout};
 
 #[derive(Debug, Clone)]
 pub enum TextInputEvent {
+    /// The committed text changed. An IME composition reports its pre-edit
+    /// only once it commits, so listeners never filter on raw pinyin.
     Changed(String),
     Submit,
     /// The input lost focus. Lets a listener flush a pending edit that was
@@ -271,6 +273,9 @@ pub struct TextInput {
     upstream: bool,
     drag: Option<Drag>,
     blink: Blink,
+    /// An edit happened while an IME composition was marked, still to be
+    /// reported as `Changed` once the composition ends.
+    composition_changed: bool,
     /// Focus and window-activation listeners, registered on the first render
     /// because they need a `Window`. Dropping them unsubscribes.
     subscriptions: Vec<Subscription>,
@@ -299,6 +304,7 @@ impl TextInput {
             upstream: false,
             drag: None,
             blink: Blink::default(),
+            composition_changed: false,
             subscriptions: Vec::new(),
         }
     }
@@ -438,6 +444,7 @@ impl TextInput {
         self.upstream = false;
         self.autoscroll = true;
         self.drag = None;
+        self.composition_changed = false;
         cx.notify();
     }
 
@@ -452,6 +459,12 @@ impl TextInput {
         self.restart_blink(cx);
         if changed {
             window.notify_text_input_changed(&self.focus_handle);
+            self.composition_changed = true;
+        }
+        // The marked range carries the IME's pre-edit; listeners hear about the
+        // text only once the composition commits (or is cancelled).
+        if self.buffer.marked_range().is_none() && self.composition_changed {
+            self.composition_changed = false;
             cx.emit(TextInputEvent::Changed(self.buffer.text().to_string()));
         }
         window.notify_text_selection_changed(&self.focus_handle);
@@ -1035,9 +1048,9 @@ impl EntityInputHandler for TextInput {
             .map(|range| editing::range_to_utf16(self.buffer.text(), &range))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.buffer.unmark();
-        cx.notify();
+        self.after_input(false, window, cx);
     }
 
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
