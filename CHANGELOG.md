@@ -1,5 +1,28 @@
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-18
+
+A discard fix release. Discarding changes now clears stale line-ending
+entries from the change list and works on whole folders that contain long
+ignored build outputs.
+
+### Fixed
+
+- **Discarded files no longer stay listed after a line-ending mismatch.**
+  When a file's working copy matched HEAD but its index stat was stale (for
+  example after CRLF rewriting), `checkout_head` skipped rewriting it and
+  status kept reporting it as modified. Discarding now deletes tracked files
+  before re-checking them out from HEAD so the index stat is refreshed, and
+  removes untracked or newly staged files from both the working tree and the
+  index.
+- **Discarding a folder no longer fails with `path too long`.** Discarding a
+  folder with changes in several subdirectories made libgit2 walk everything
+  under that folder, including ignored build outputs, and reject entries
+  whose full path exceeded `MAX_PATH` (such as Gradle `build/.transforms`
+  artifacts). Checkout now uses an exact path list, so only the directories
+  holding discarded files are visited; file names containing `[]` or `*` are
+  also no longer treated as wildcards.
+
 ## [0.6.7] - 2026-12-17
 
 A search-input fix release. Searching with a Chinese IME no longer filters on
