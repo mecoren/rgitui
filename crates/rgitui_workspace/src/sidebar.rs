@@ -104,6 +104,10 @@ pub enum SidebarEvent {
         dir: String,
         paths: Vec<String>,
     },
+    /// Discard every file currently shown in the unstaged list.
+    DiscardUnstaged {
+        paths: Vec<String>,
+    },
     ConflictFileSelected(String),
     /// A section was opened or closed; carries the ids of the open ones.
     SectionsChanged(Vec<String>),
@@ -1576,6 +1580,18 @@ impl Sidebar {
             (&self.cached_unstaged_tree, &self.unstaged)
         };
         Self::paths_under_dir(tree, files, dir)
+    }
+
+    /// 未暂存标题丢弃操作作用到的文件：列表当前可见的行，排除走冲突解决器的冲突文件。
+    fn unstaged_action_paths(&self) -> Vec<String> {
+        self.unstaged
+            .iter()
+            .filter(|file| {
+                file.kind != FileChangeKind::Conflicted
+                    && !self.unstaged_hidden_kinds.contains(&file.kind)
+            })
+            .map(|file| file.path.display().to_string())
+            .collect()
     }
 
     /// Rebuild the cached staged/unstaged file trees from the current file
@@ -4463,6 +4479,37 @@ impl Sidebar {
 
         let mut actions = Vec::new();
         if !files.is_empty() {
+            // 未暂存标题加一个丢弃按钮：一次丢弃当前可见且非冲突的全部未暂存更改。
+            if !staged {
+                let actionable = files
+                    .iter()
+                    .filter(|file| {
+                        file.kind != FileChangeKind::Conflicted
+                            && !hidden_kinds.contains(&file.kind)
+                    })
+                    .count();
+                if actionable > 0 {
+                    let w_discard = cx.weak_entity();
+                    actions.push(
+                        IconButton::new("discard-unstaged", IconName::Undo)
+                            .size(ButtonSize::Compact)
+                            .color(Color::Muted)
+                            .tooltip(t!("sidebar.discard_unstaged.tooltip"))
+                            .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                cx.stop_propagation();
+                                w_discard
+                                    .update(cx, |this, cx| {
+                                        let paths = this.unstaged_action_paths();
+                                        if !paths.is_empty() {
+                                            cx.emit(SidebarEvent::DiscardUnstaged { paths });
+                                        }
+                                    })
+                                    .ok();
+                            })
+                            .into_any_element(),
+                    );
+                }
+            }
             // The same + and − the rows use, so a 276px sidebar has room for
             // the kind breakdown and the count beside them.
             let (id, label, icon, event, command) = if staged {
@@ -6259,6 +6306,37 @@ mod popover_view_tests {
         host.update(|host, _, cx| {
             host.sidebar.update(cx, |sidebar, cx| {
                 sidebar.update_status(Vec::new(), files, cx)
+            });
+        });
+    }
+
+    #[test]
+    fn unstaged_discard_paths_skip_conflicted_and_hidden_kinds() {
+        let mut host = ViewTest::open(Host::new);
+        host.update(|host, _, cx| {
+            host.sidebar.update(cx, |sidebar, _| {
+                sidebar.unstaged = vec![
+                    status("a.rs"),
+                    FileStatus {
+                        path: "conflict.rs".into(),
+                        kind: FileChangeKind::Conflicted,
+                        old_path: None,
+                        additions: 1,
+                        deletions: 0,
+                    },
+                    FileStatus {
+                        path: "new.rs".into(),
+                        kind: FileChangeKind::Untracked,
+                        old_path: None,
+                        additions: 1,
+                        deletions: 0,
+                    },
+                ]
+                .into();
+                sidebar
+                    .unstaged_hidden_kinds
+                    .insert(FileChangeKind::Untracked);
+                assert_eq!(sidebar.unstaged_action_paths(), vec!["a.rs".to_string()]);
             });
         });
     }

@@ -837,7 +837,8 @@ pub(super) fn subscribe_confirm_dialog(
                                     .detach();
                             });
                         }
-                        ConfirmAction::DiscardDir { paths, .. } => {
+                        ConfirmAction::DiscardDir { paths, .. }
+                        | ConfirmAction::DiscardUnstaged { paths } => {
                             let paths: Vec<std::path::PathBuf> =
                                 paths.iter().map(std::path::PathBuf::from).collect();
                             let worktree_path = this.effective_worktree_path(cx);
@@ -1890,6 +1891,12 @@ pub(super) fn subscribe_sidebar(
                 let paths = paths.clone();
                 this.dialogs.confirm_dialog.update(cx, |cd, cx| {
                     cd.show_visible(ConfirmAction::DiscardDir { dir, paths }, cx);
+                });
+            }
+            SidebarEvent::DiscardUnstaged { paths } => {
+                let paths = paths.clone();
+                this.dialogs.confirm_dialog.update(cx, |cd, cx| {
+                    cd.show_visible(ConfirmAction::DiscardUnstaged { paths }, cx);
                 });
             }
             SidebarEvent::FileRenameRequested(path) => {

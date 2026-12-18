@@ -18,6 +18,10 @@ pub enum ConfirmAction {
         dir: String,
         paths: Vec<String>,
     },
+    /// Discard every file in the unstaged list.
+    DiscardUnstaged {
+        paths: Vec<String>,
+    },
     DiscardAll,
     CleanUntracked,
     ForcePush,
@@ -146,6 +150,7 @@ impl ConfirmDialog {
             Some(
                 ConfirmAction::DiscardFile(_)
                     | ConfirmAction::DiscardDir { .. }
+                    | ConfirmAction::DiscardUnstaged { .. }
                     | ConfirmAction::DiscardAll
                     | ConfirmAction::CleanUntracked
                     | ConfirmAction::BranchDelete(_)
@@ -188,6 +193,7 @@ impl ConfirmDialog {
             Some(
                 ConfirmAction::DiscardFile(_)
                 | ConfirmAction::DiscardDir { .. }
+                | ConfirmAction::DiscardUnstaged { .. }
                 | ConfirmAction::DiscardAll,
             ) => t!("confirm.discard"),
             Some(ConfirmAction::CleanUntracked) => t!("confirm.clean"),
@@ -225,6 +231,10 @@ impl ConfirmDialog {
             ConfirmAction::DiscardDir { dir, paths } => (
                 t!("confirm.title.discard_dir"),
                 tp!("confirm.body.discard_dir", paths.len(), dir = dir),
+            ),
+            ConfirmAction::DiscardUnstaged { paths } => (
+                t!("confirm.title.discard_unstaged"),
+                tp!("confirm.body.discard_unstaged", paths.len()),
             ),
             ConfirmAction::DiscardAll => (
                 t!("confirm.title.discard_all"),
@@ -518,6 +528,12 @@ mod tests {
     fn confirm_label_matches_action() {
         let cases: Vec<(Option<ConfirmAction>, &'static str)> = vec![
             (Some(ConfirmAction::DiscardFile("a".into())), "Discard"),
+            (
+                Some(ConfirmAction::DiscardUnstaged {
+                    paths: vec!["a".into()],
+                }),
+                "Discard",
+            ),
             (Some(ConfirmAction::DiscardAll), "Discard"),
             (Some(ConfirmAction::CleanUntracked), "Clean"),
             (
@@ -688,6 +704,25 @@ mod tests {
             .as_ref(),
             "Branch renamed is created on origin, and the old branch feature is deleted. Anyone \
              who fetches afterwards will no longer see the old name."
+        );
+        assert_eq!(
+            text(ConfirmAction::DiscardUnstaged {
+                paths: vec!["a.rs".into()]
+            }),
+            (
+                SharedString::from("Discard Unstaged Changes"),
+                SharedString::from(
+                    "Your unstaged changes to 1 file are lost. This cannot be undone."
+                ),
+            )
+        );
+        assert_eq!(
+            text(ConfirmAction::DiscardUnstaged {
+                paths: vec!["a.rs".into(), "b.rs".into()]
+            })
+            .1
+            .as_ref(),
+            "Your unstaged changes to 2 files are lost. This cannot be undone."
         );
     }
 }
