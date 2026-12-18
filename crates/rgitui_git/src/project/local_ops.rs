@@ -2271,33 +2271,7 @@ impl GitProject {
                         .workdir()
                         .ok_or_else(|| anyhow::anyhow!("Bare repository has no working directory"))?
                         .to_path_buf();
-                    let mut checkout_opts = git2::build::CheckoutBuilder::new();
-                    checkout_opts.force();
-                    let mut has_tracked = false;
-                    for path in &paths {
-                        let is_untracked = repo
-                            .status_file(path)
-                            .map(|s| s.contains(git2::Status::WT_NEW))
-                            .unwrap_or(false);
-                        if is_untracked {
-                            let full = workdir.join(path);
-                            if full.is_file() {
-                                std::fs::remove_file(&full).with_context(|| {
-                                    format!("Failed to delete {}", full.display())
-                                })?;
-                            } else if full.is_dir() {
-                                std::fs::remove_dir_all(&full).with_context(|| {
-                                    format!("Failed to delete directory {}", full.display())
-                                })?;
-                            }
-                        } else {
-                            checkout_opts.path(path);
-                            has_tracked = true;
-                        }
-                    }
-                    if has_tracked {
-                        repo.checkout_head(Some(&mut checkout_opts))?;
-                    }
+                    discard_worktree_paths(&repo, &workdir, &paths)?;
                     let data = refresh.gather()?;
                     Ok::<_, anyhow::Error>(data)
                 })
@@ -6216,6 +6190,75 @@ fn count_would_remove(stdout: &str) -> usize {
         .count()
 }
 
+/// Restores `paths` in the checkout at `repo` to HEAD: untracked files are
+/// deleted, tracked ones are checked out from HEAD.
+fn discard_worktree_paths(repo: &Repository, workdir: &Path, paths: &[PathBuf]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let head_tree = repo.head().ok().and_then(|head| head.peel_to_tree().ok());
+
+    let mut index = repo.index()?;
+    let mut index_changed = false;
+    let mut checkout_opts = git2::build::CheckoutBuilder::new();
+    checkout_opts.force();
+    let mut has_tracked = false;
+    for path in paths {
+        let full = workdir.join(path);
+        let head_entry = head_tree.as_ref().and_then(|tree| tree.get_path(path).ok());
+        match head_entry.map(|entry| entry.kind()) {
+            Some(Some(git2::ObjectType::Blob)) => {
+                // 先删除工作区文件，强制 libgit2 重新检出并刷新 index stat。
+                // 否则当过滤后的 OID 与 HEAD 一致（如 CRLF 文件、index stat 过期）时，
+                // checkout_head 会误判工作区未修改而跳过重写，status 仍报 modified。
+                remove_worktree_path(&full)?;
+                checkout_opts.path(path);
+                has_tracked = true;
+            }
+            Some(_) => {
+                // 树/子模块条目交给 checkout 处理，不能整目录删除。
+                checkout_opts.path(path);
+                has_tracked = true;
+            }
+            None => {
+                // 未跟踪文件，或仅暂存的新文件：删除工作区文件并清掉暂存条目。
+                remove_worktree_path(&full)?;
+                if let Err(err) = index.remove_path(path) {
+                    if err.code() != git2::ErrorCode::NotFound {
+                        return Err(err.into());
+                    }
+                } else {
+                    index_changed = true;
+                }
+            }
+        }
+    }
+    if index_changed {
+        index.write()?;
+    }
+    drop(index);
+    if has_tracked {
+        repo.checkout_head(Some(&mut checkout_opts))?;
+    }
+    Ok(())
+}
+
+/// Deletes a file, symlink or directory in the working tree; a missing path is
+/// already clean.
+fn remove_worktree_path(full: &Path) -> Result<()> {
+    let meta = match std::fs::symlink_metadata(full) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err).with_context(|| format!("Failed to stat {}", full.display())),
+    };
+    if meta.file_type().is_dir() {
+        std::fs::remove_dir_all(full)
+            .with_context(|| format!("Failed to delete directory {}", full.display()))
+    } else {
+        std::fs::remove_file(full).with_context(|| format!("Failed to delete {}", full.display()))
+    }
+}
+
 // ============================================================================
 // Tests
 // ============================================================================
@@ -6228,6 +6271,7 @@ mod tests {
 
     use rgitui_test_support::TempRepo;
 
+    use super::discard_worktree_paths;
     use super::run_continue_subcommand;
 
     fn anchored(path: &std::path::Path) -> super::AnchoredWorktreePath {
@@ -8597,6 +8641,15 @@ mod tests {
     // Discard changes tests
     // -------------------------------------------------------------------------
 
+    /// 丢弃后 `path` 不应再被 libgit2 status 报为已修改。
+    fn assert_clean(repo: &git2::Repository, path: &str) {
+        let status = repo
+            .status_file(std::path::Path::new(path))
+            .map(|s| s.bits())
+            .unwrap_or(0);
+        assert_eq!(status, 0, "{path} 丢弃后仍处于修改状态: {status:#x}");
+    }
+
     #[test]
     fn discard_changes_removes_staged_file() {
         let fixture = make_test_repo();
@@ -8610,11 +8663,140 @@ mod tests {
             .unwrap();
         repo.index().unwrap().write().unwrap();
 
-        let mut checkout_opts = git2::build::CheckoutBuilder::new();
-        checkout_opts.force();
-        repo.checkout_head(Some(&mut checkout_opts)).unwrap();
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        discard_worktree_paths(&repo, &workdir, &[std::path::PathBuf::from("newfile.txt")])
+            .unwrap();
 
         assert!(!path.join("newfile.txt").exists());
+        assert_clean(&repo, "newfile.txt");
+    }
+
+    #[test]
+    fn discard_restores_unstaged_modification() {
+        let fixture = TempRepo::init();
+        fixture.commit_file("file.txt", "line1\nline2\n", "initial");
+        fixture.write_file("file.txt", "changed\n");
+
+        let repo = git2::Repository::open(fixture.path()).unwrap();
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        discard_worktree_paths(&repo, &workdir, &[std::path::PathBuf::from("file.txt")]).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("file.txt")).unwrap(),
+            "line1\nline2\n"
+        );
+        assert_clean(&repo, "file.txt");
+    }
+
+    #[test]
+    fn discard_restores_staged_modification() {
+        let fixture = TempRepo::init();
+        fixture.commit_file("file.txt", "line1\n", "initial");
+        fixture.write_file("file.txt", "changed\n");
+        fixture.stage("file.txt");
+
+        let repo = git2::Repository::open(fixture.path()).unwrap();
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        discard_worktree_paths(&repo, &workdir, &[std::path::PathBuf::from("file.txt")]).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("file.txt")).unwrap(),
+            "line1\n"
+        );
+        assert_clean(&repo, "file.txt");
+    }
+
+    #[test]
+    fn discard_deletes_untracked_file() {
+        let fixture = TempRepo::init();
+        fixture.commit_file("file.txt", "line1\n", "initial");
+        fixture.write_file("new.txt", "untracked\n");
+
+        let repo = git2::Repository::open(fixture.path()).unwrap();
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        discard_worktree_paths(&repo, &workdir, &[std::path::PathBuf::from("new.txt")]).unwrap();
+
+        assert!(!fixture.path().join("new.txt").exists());
+        assert_clean(&repo, "new.txt");
+    }
+
+    #[test]
+    fn discard_recreates_deleted_file() {
+        let fixture = TempRepo::init();
+        fixture.commit_file("file.txt", "line1\n", "initial");
+        fs::remove_file(fixture.path().join("file.txt")).unwrap();
+
+        let repo = git2::Repository::open(fixture.path()).unwrap();
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        discard_worktree_paths(&repo, &workdir, &[std::path::PathBuf::from("file.txt")]).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("file.txt")).unwrap(),
+            "line1\n"
+        );
+        assert_clean(&repo, "file.txt");
+    }
+
+    /// 复现：工作区文件被以 CRLF 重写且内容与 HEAD 一致，而 index stat 仍记录
+    /// LF 大小；此时 status 报 modified，checkout_head 却认为工作区未修改而跳过。
+    #[test]
+    fn discard_restores_file_with_stale_crlf_stat() {
+        let fixture = TempRepo::init();
+        fixture.commit_file("file.txt", "line1\nline2\n", "initial");
+        fixture
+            .repo()
+            .config()
+            .unwrap()
+            .set_bool("core.autocrlf", true)
+            .unwrap();
+        fixture.write_file("file.txt", "line1\r\nline2\r\n");
+
+        let repo = git2::Repository::open(fixture.path()).unwrap();
+        let modified = repo.status_file(std::path::Path::new("file.txt")).unwrap();
+        assert!(
+            modified.contains(git2::Status::WT_MODIFIED),
+            "前置条件不成立：CRLF 文件应显示为 modified"
+        );
+
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        discard_worktree_paths(&repo, &workdir, &[std::path::PathBuf::from("file.txt")]).unwrap();
+
+        assert_clean(&repo, "file.txt");
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("file.txt")).unwrap(),
+            "line1\r\nline2\r\n"
+        );
+    }
+
+    #[test]
+    fn discard_many_paths_in_one_folder() {
+        let fixture = TempRepo::init();
+        let mut paths = Vec::new();
+        for i in 0..400 {
+            let p = format!("dir/sub/f{i:04}.txt");
+            fixture.write_file(&p, "base\n");
+            fixture.stage(&p);
+        }
+        fixture.commit("init");
+        for i in 0..400 {
+            let p = format!("dir/sub/f{i:04}.txt");
+            fixture.write_file(&p, "changed\n");
+            paths.push(std::path::PathBuf::from(p));
+        }
+        for i in 0..100 {
+            let p = format!("dir/sub/u{i:04}.txt");
+            fixture.write_file(&p, "new\n");
+            paths.push(std::path::PathBuf::from(p));
+        }
+        let repo = git2::Repository::open(fixture.path()).unwrap();
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        discard_worktree_paths(&repo, &workdir, &paths).unwrap();
+        for i in 0..400 {
+            assert_eq!(
+                fs::read_to_string(fixture.path().join(format!("dir/sub/f{i:04}.txt"))).unwrap(),
+                "base\n"
+            );
+        }
     }
 
     // -------------------------------------------------------------------------
