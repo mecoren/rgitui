@@ -8798,22 +8798,21 @@ mod tests {
             "apps/mobile-cmp/composeApp/src/commonMain/Data.kt",
             "changed\n",
         );
-        // 被忽略的 Gradle 构建产物，绝对路径超过 MAX_PATH(260)。
+        // 被忽略的 Gradle 构建产物；MAX_PATH(260) 校验只在 Windows 上由
+        // libgit2 触发，其他平台的临时目录路径可能不足 260 个字符。
         let long_ignored = "apps/mobile-cmp/composeApp/build/.transforms/\
             1527747698ed207f128089881865835a/transformed/\
             bundleLibRuntimeToDirAndroidMain/cn/wait/waithome/cmp/core/data/\
             OpenSourceDataKt$filterAndSortComponents$$inlined$sortedByDescending$1.dex";
         fixture.write_file(long_ignored, "dex\n");
-        assert!(
-            fixture
-                .path()
-                .join(long_ignored)
-                .to_string_lossy()
-                .chars()
-                .count()
-                > 260,
-            "前置条件不成立：忽略文件的绝对路径应超过 260 个字符"
-        );
+        #[cfg(windows)]
+        {
+            let full = fixture.path().join(long_ignored);
+            assert!(
+                full.to_string_lossy().chars().count() > 260,
+                "前置条件不成立：忽略文件的绝对路径应超过 260 个字符"
+            );
+        }
 
         let repo = git2::Repository::open(fixture.path()).unwrap();
         let workdir = repo.workdir().unwrap().to_path_buf();
