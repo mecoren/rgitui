@@ -6202,6 +6202,11 @@ fn discard_worktree_paths(repo: &Repository, workdir: &Path, paths: &[PathBuf]) 
     let mut index_changed = false;
     let mut checkout_opts = git2::build::CheckoutBuilder::new();
     checkout_opts.force();
+    // 丢弃整个文件夹时，pathspec 的公共前缀会退化成文件夹本身；libgit2 默认按
+    // 通配路径匹配遍历该前缀下的整个工作区（含被忽略的 build 产物），一旦某个
+    // 忽略文件绝对路径超过 MAX_PATH 就直接报 "path too long"，通配符还会误匹配
+    // 含 []/* 的文件名。改为精确路径列表匹配，让迭代器只进入 paths 所在的目录。
+    checkout_opts.disable_pathspec_match(true);
     let mut has_tracked = false;
     for path in paths {
         let full = workdir.join(path);
@@ -8768,35 +8773,63 @@ mod tests {
         );
     }
 
+    /// 复现：一次丢弃文件夹内多个子目录的文件时，pathspec 公共前缀变成文件夹，
+    /// libgit2 会遍历其下整个工作区（含被忽略的 build/ 产物），绝对路径超过
+    /// MAX_PATH 时报 "path too long"。
     #[test]
-    fn discard_many_paths_in_one_folder() {
+    fn discard_folder_ignores_long_ignored_paths() {
         let fixture = TempRepo::init();
-        let mut paths = Vec::new();
-        for i in 0..400 {
-            let p = format!("dir/sub/f{i:04}.txt");
-            fixture.write_file(&p, "base\n");
-            fixture.stage(&p);
-        }
-        fixture.commit("init");
-        for i in 0..400 {
-            let p = format!("dir/sub/f{i:04}.txt");
-            fixture.write_file(&p, "changed\n");
-            paths.push(std::path::PathBuf::from(p));
-        }
-        for i in 0..100 {
-            let p = format!("dir/sub/u{i:04}.txt");
-            fixture.write_file(&p, "new\n");
-            paths.push(std::path::PathBuf::from(p));
-        }
+        fixture.commit_file(".gitignore", "build/\n", "ignore build outputs");
+        fixture.commit_file(
+            "apps/mobile-cmp/androidApp/src/MainActivity.kt",
+            "base\n",
+            "init android",
+        );
+        fixture.commit_file(
+            "apps/mobile-cmp/composeApp/src/commonMain/Data.kt",
+            "base\n",
+            "init compose",
+        );
+        fixture.write_file(
+            "apps/mobile-cmp/androidApp/src/MainActivity.kt",
+            "changed\n",
+        );
+        fixture.write_file(
+            "apps/mobile-cmp/composeApp/src/commonMain/Data.kt",
+            "changed\n",
+        );
+        // 被忽略的 Gradle 构建产物，绝对路径超过 MAX_PATH(260)。
+        let long_ignored = "apps/mobile-cmp/composeApp/build/.transforms/\
+            1527747698ed207f128089881865835a/transformed/\
+            bundleLibRuntimeToDirAndroidMain/cn/wait/waithome/cmp/core/data/\
+            OpenSourceDataKt$filterAndSortComponents$$inlined$sortedByDescending$1.dex";
+        fixture.write_file(long_ignored, "dex\n");
+        assert!(
+            fixture
+                .path()
+                .join(long_ignored)
+                .to_string_lossy()
+                .chars()
+                .count()
+                > 260,
+            "前置条件不成立：忽略文件的绝对路径应超过 260 个字符"
+        );
+
         let repo = git2::Repository::open(fixture.path()).unwrap();
         let workdir = repo.workdir().unwrap().to_path_buf();
-        discard_worktree_paths(&repo, &workdir, &paths).unwrap();
-        for i in 0..400 {
-            assert_eq!(
-                fs::read_to_string(fixture.path().join(format!("dir/sub/f{i:04}.txt"))).unwrap(),
-                "base\n"
-            );
-        }
+        discard_worktree_paths(
+            &repo,
+            &workdir,
+            &[
+                std::path::PathBuf::from("apps/mobile-cmp/androidApp/src/MainActivity.kt"),
+                std::path::PathBuf::from("apps/mobile-cmp/composeApp/src/commonMain/Data.kt"),
+            ],
+        )
+        .unwrap();
+
+        assert_clean(&repo, "apps/mobile-cmp/androidApp/src/MainActivity.kt");
+        assert_clean(&repo, "apps/mobile-cmp/composeApp/src/commonMain/Data.kt");
+        assert!(fixture.path().join(long_ignored).exists());
     }
 
     // -------------------------------------------------------------------------
