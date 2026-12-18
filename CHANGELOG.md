@@ -1,5 +1,18 @@
 ## [Unreleased]
 
+## [0.6.9] - 2026-12-18
+
+A small change-list release. The Unstaged section header now has a discard
+button that throws away all unstaged changes at once after confirmation.
+
+### Added
+
+- **Discard all unstaged changes from the section header.** A discard button
+  sits next to Stage All in the Unstaged header. After confirmation it
+  discards every file currently shown in the list; conflicted files (which
+  still open the conflict resolver) and kinds hidden by the kind filters are
+  skipped.
+
 ## [0.6.8] - 2026-12-18
 
 A discard fix release. Discarding changes now clears stale line-ending
