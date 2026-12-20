@@ -1,5 +1,35 @@
 ## [Unreleased]
 
+## [0.6.10] - 2026-12-20
+
+A proxy-control release. Proxy use is now opt-in per workspace, repository and
+clone, all behind the settings master switch, with automatic fallback to a
+direct connection; push and other remote writes never use a proxy.
+
+### Added
+
+- **Workspace, repository and clone proxy switches.** With the master switch in
+  *Settings → General → GitHub Clone Proxy* turned on, the title bar, the
+  workspace actions menu, repository rows on the home page and the clone dialog
+  show proxy controls. Each workspace keeps its own switch; a repository row can
+  override the workspace default and takes effect in open tabs immediately; the
+  clone dialog switch defaults to the active workspace and can be changed for
+  that clone.
+- **Switches show the proxy state.** Proxy controls say "Proxy enabled" or
+  "Proxy not enabled", and show a warning instead of enabling when the
+  configured proxy address is unavailable.
+
+### Changed
+
+- **Proxy is only used where it is enabled.** Clone, fetch and pull go through
+  the proxy only in a workspace, repository or clone where the proxy is switched
+  on, and automatically retry directly when the proxy fails. With the master
+  switch off, no proxy controls are shown and every operation connects directly;
+  push, force-push, setting upstream and remote branch changes never use a
+  proxy.
+- **Refreshed external-link icon.** The external-link icon now shows a square
+  outline with an arrow rising out of its top-right corner.
+
 ## [0.6.9] - 2026-12-18
 
 A small change-list release. The Unstaged section header now has a discard
