@@ -230,6 +230,7 @@ mod tests {
             last_opened_at: Utc::now(),
             pinned,
             named_by_user: false,
+            fetch_proxy: false,
         }
     }
 

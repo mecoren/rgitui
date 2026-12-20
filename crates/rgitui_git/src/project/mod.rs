@@ -477,6 +477,9 @@ pub struct GitProject {
     /// every worktree is watched whatever the setting says.
     watch_all_requested: bool,
     settings_observer: Option<gpui::Subscription>,
+    /// The GitHub proxy used by fetch and pull in the workspace this project
+    /// belongs to, with the session's failure memory.
+    network_proxy: proxy::NetworkProxyState,
 }
 
 /// Keeps [`GitProject::has_background_work`] true for as long as it is alive.
@@ -535,6 +538,7 @@ impl GitProject {
             watch_all_worktrees: false,
             watch_all_requested: false,
             settings_observer: None,
+            network_proxy: proxy::NetworkProxyState::default(),
         }
     }
 
@@ -636,6 +640,15 @@ impl GitProject {
     /// Whether the project's tab is the one in front.
     pub fn is_active(&self) -> bool {
         self.watch.is_active()
+    }
+
+    /// Set the GitHub proxy prefix used for fetch and pull in this project.
+    ///
+    /// `None` disables the proxy. Changing the prefix (including turning the
+    /// workspace setting off and on again) also forgets any proxy failure
+    /// remembered for this session; passing the same prefix keeps it.
+    pub fn set_network_proxy(&mut self, prefix: Option<String>) {
+        self.network_proxy.set_prefix(prefix);
     }
 
     pub(crate) fn begin_operation(
@@ -2673,5 +2686,27 @@ mod sparse_checkout_tests {
 
         repo.write_file("keep/a.txt", "changed\n");
         assert!(super::repo_has_worktree_changes(&git2_repo).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod network_proxy_tests {
+    use super::GitProject;
+
+    #[test]
+    fn setting_the_network_proxy_updates_fetch_and_pull_state() {
+        let mut project = GitProject::empty_at(std::path::PathBuf::from("/tmp/project"));
+        let remote = "https://github.com/owner/repo.git";
+        assert!(project.network_proxy.proxy_config(remote).is_none());
+
+        project.set_network_proxy(Some("https://gh-proxy.com/".to_string()));
+        assert!(project.network_proxy.proxy_config(remote).is_some());
+
+        project.network_proxy.mark_proxy_failed();
+        assert!(project.network_proxy.proxy_config(remote).is_none());
+
+        project.set_network_proxy(None);
+        project.set_network_proxy(Some("https://gh-proxy.com/".to_string()));
+        assert!(project.network_proxy.proxy_config(remote).is_some());
     }
 }

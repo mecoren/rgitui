@@ -55,6 +55,8 @@ pub enum WorkspaceHomeEvent {
     RenameWorkspace(String),
     DuplicateWorkspace(String),
     SetWorkspacePinned(String, bool),
+    SetWorkspaceFetchProxy(String, bool),
+    SetRepoProxy(PathBuf, bool),
     DeleteWorkspace(String),
     NewWorkspace,
     RemoveRecent(PathBuf),
@@ -865,38 +867,93 @@ impl WorkspaceHome {
         } else {
             let reveal_path = path.clone();
             let remove_path = path.clone();
-            div()
-                .h_flex()
-                .flex_shrink_0()
-                .gap_0p5()
-                .invisible()
-                .group_hover("home-row", |style| style.visible())
-                .child(
+            let (proxy_master, repo_proxy, proxy_available) = cx
+                .try_global::<SettingsState>()
+                .map(|state| {
+                    (
+                        state.settings().git.clone_proxy.enabled,
+                        state.repo_proxy_effective_enabled(
+                            &path,
+                            state.settings().active_workspace_id.as_deref(),
+                        ),
+                        state.settings().git.clone_proxy.address_prefix().is_some(),
+                    )
+                })
+                .unwrap_or((false, false, false));
+            let mut actions = div().h_flex().flex_shrink_0().gap_0p5();
+            if proxy_master {
+                let proxy_path = path.clone();
+                let proxy_label = if repo_proxy {
+                    if proxy_available {
+                        t!("workspace.home.workspace.fetch_proxy_off")
+                    } else {
+                        t!("workspace.home.workspace.fetch_proxy_unavailable")
+                    }
+                } else {
+                    t!("workspace.home.workspace.fetch_proxy")
+                };
+                let proxy_color = if !repo_proxy {
+                    Color::Muted
+                } else if proxy_available {
+                    Color::Accent
+                } else {
+                    Color::Warning
+                };
+                actions = actions.child(
                     IconButton::new(
-                        ElementId::NamedInteger("home-repo-reveal".into(), index as u64),
-                        IconName::Folder,
+                        ElementId::NamedInteger("home-repo-proxy".into(), index as u64),
+                        IconName::Fetch,
                     )
                     .size(ButtonSize::Compact)
-                    .color(Color::Muted)
-                    .tooltip(t!("workspace.home.repo.reveal.tooltip"))
+                    .color(proxy_color)
+                    .tooltip(proxy_label)
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
-                        cx.emit(WorkspaceHomeEvent::RevealRecent(reveal_path.clone()));
+                        cx.emit(WorkspaceHomeEvent::SetRepoProxy(
+                            proxy_path.clone(),
+                            !repo_proxy,
+                        ));
                     })),
-                )
-                .child(
-                    IconButton::new(
-                        ElementId::NamedInteger("home-repo-forget".into(), index as u64),
-                        IconName::X,
+                );
+            }
+            actions.child(
+                div()
+                    .h_flex()
+                    .flex_shrink_0()
+                    .gap_0p5()
+                    .invisible()
+                    .group_hover("home-row", |style| style.visible())
+                    .child(
+                        IconButton::new(
+                            ElementId::NamedInteger("home-repo-reveal".into(), index as u64),
+                            IconName::Folder,
+                        )
+                        .size(ButtonSize::Compact)
+                        .color(Color::Muted)
+                        .tooltip(t!("workspace.home.repo.reveal.tooltip"))
+                        .on_click(cx.listener(
+                            move |_, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(WorkspaceHomeEvent::RevealRecent(reveal_path.clone()));
+                            },
+                        )),
                     )
-                    .size(ButtonSize::Compact)
-                    .color(Color::Muted)
-                    .tooltip(t!("workspace.home.repo.remove.tooltip"))
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(WorkspaceHomeEvent::RemoveRecent(remove_path.clone()));
-                    })),
-                )
+                    .child(
+                        IconButton::new(
+                            ElementId::NamedInteger("home-repo-forget".into(), index as u64),
+                            IconName::X,
+                        )
+                        .size(ButtonSize::Compact)
+                        .color(Color::Muted)
+                        .tooltip(t!("workspace.home.repo.remove.tooltip"))
+                        .on_click(cx.listener(
+                            move |_, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(WorkspaceHomeEvent::RemoveRecent(remove_path.clone()));
+                            },
+                        )),
+                    ),
+            )
         };
 
         self.row_frame(
@@ -1101,6 +1158,21 @@ impl WorkspaceHome {
                 )
         };
         let id = workspace.id.clone();
+        let proxy_master = cx
+            .try_global::<SettingsState>()
+            .is_some_and(|state| state.settings().git.clone_proxy.enabled);
+        let proxy_available = cx
+            .try_global::<SettingsState>()
+            .is_some_and(|state| state.settings().git.clone_proxy.address_prefix().is_some());
+        let fetch_proxy_label = if workspace.fetch_proxy {
+            if proxy_available {
+                t!("workspace.home.workspace.fetch_proxy_off")
+            } else {
+                t!("workspace.home.workspace.fetch_proxy_unavailable")
+            }
+        } else {
+            t!("workspace.home.workspace.fetch_proxy")
+        };
         div()
             .id("home-workspace-menu")
             .occlude()
@@ -1140,6 +1212,15 @@ impl WorkspaceHome {
                 WorkspaceHomeEvent::SetWorkspacePinned(id.clone(), !workspace.pinned),
                 cx,
             ))
+            .when(proxy_master, |el| {
+                el.child(item(
+                    "home-menu-fetch-proxy",
+                    fetch_proxy_label,
+                    false,
+                    WorkspaceHomeEvent::SetWorkspaceFetchProxy(id.clone(), !workspace.fetch_proxy),
+                    cx,
+                ))
+            })
             .child(div().my_1().h(px(1.)).bg(colors.border_variant))
             .child(item(
                 "home-menu-delete",
@@ -1255,6 +1336,7 @@ mod tests {
             last_opened_at: opened,
             pinned: false,
             named_by_user: true,
+            fetch_proxy: false,
         }
     }
 

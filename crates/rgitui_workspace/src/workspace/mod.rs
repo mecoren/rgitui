@@ -995,6 +995,8 @@ impl Workspace {
     /// settings have been saved. Called when the settings window dispatches
     /// `SettingsWindowAction::SettingsChanged`.
     pub(super) fn on_settings_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_network_proxy_to_tabs(cx);
+        self.reload_home(cx);
         for tab in &self.tabs {
             self.configure_github_panels(&tab.project, &tab.issues_panel, &tab.prs_panel, cx);
         }

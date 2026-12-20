@@ -94,6 +94,7 @@ impl Workspace {
             .unwrap_or(1000);
 
         let mut open_error: Option<String> = None;
+        let network_proxy_prefix = self.network_proxy_prefix_for(&path, cx);
         let project = cx.new(
             |cx| match GitProject::open(path.clone(), commit_limit, cx) {
                 Ok(p) => p,
@@ -108,6 +109,9 @@ impl Workspace {
         if let Some(err) = open_error {
             anyhow::bail!("{}", err);
         }
+        project.update(cx, |project, _| {
+            project.set_network_proxy(network_proxy_prefix);
+        });
         // Refresh is orchestrated by the caller to prioritize the active tab.
 
         let graph = cx.new(rgitui_graph::GraphView::new);

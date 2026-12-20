@@ -1,9 +1,10 @@
-//! URL-prefix proxy rewriting for cloned GitHub repositories.
+//! URL-prefix proxy rewriting for cloned, fetched and pulled GitHub
+//! repositories.
 //!
 //! Proxies such as `gh-proxy.com` accept a GitHub URL appended to their own
 //! base URL (`https://gh-proxy.com/https://github.com/owner/repo.git`). The
-//! rewriting happens only for the clone command's source URL; nothing is
-//! written to git's configuration, so the user's own terminal is unaffected.
+//! rewriting happens only for the command being run; nothing is written to
+//! git's configuration, so the user's own terminal is unaffected.
 
 use rgitui_settings::normalize_clone_proxy_prefix;
 
@@ -58,6 +59,65 @@ fn strip_prefix_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let head = text.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
         .then(|| &text[prefix.len()..])
+}
+
+/// Command-line config for one fetch or pull attempt through `prefix`.
+///
+/// Git replaces an `insteadOf` match with the base URL plus the rest of the
+/// URL. Matching the remote's full URL and using the proxied URL as the base
+/// rewrites exactly that remote to `<prefix>https://github.com/...`, without
+/// touching any other URL. Recursive submodule fetches are disabled because
+/// the proxy attempt is anonymous and private submodules would fail.
+pub(crate) fn github_proxy_config(remote_url: &str, prefix: &str) -> Option<Vec<(String, String)>> {
+    let proxied_url = proxied_github_url(remote_url, prefix)?;
+    Some(vec![
+        ("credential.helper".to_string(), String::new()),
+        ("http.version".to_string(), "HTTP/1.1".to_string()),
+        ("http.lowSpeedTime".to_string(), "60".to_string()),
+        ("fetch.recurseSubmodules".to_string(), "no".to_string()),
+        (
+            format!("url.{proxied_url}.insteadOf"),
+            remote_url.to_string(),
+        ),
+    ])
+}
+
+/// The proxy settings for one project's fetch and pull operations.
+///
+/// The prefix is configured per workspace and copied into the project when the
+/// workspace is opened, switched or its setting changes. A failed proxy
+/// attempt disables the proxy for the rest of the session; changing the prefix
+/// (including toggling the workspace setting off and on) resets that memory.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct NetworkProxyState {
+    prefix: Option<String>,
+    disabled_for_session: bool,
+}
+
+impl NetworkProxyState {
+    pub(crate) fn set_prefix(&mut self, prefix: Option<String>) {
+        let prefix = prefix.and_then(|prefix| normalize_clone_proxy_prefix(&prefix));
+        if self.prefix != prefix {
+            self.prefix = prefix;
+            self.disabled_for_session = false;
+        }
+    }
+
+    /// The proxy configuration for `remote_url`, or `None` to connect
+    /// directly.
+    pub(crate) fn proxy_config(&self, remote_url: &str) -> Option<Vec<(String, String)>> {
+        if self.disabled_for_session {
+            return None;
+        }
+        let prefix = self.prefix.as_deref()?;
+        github_proxy_config(remote_url, prefix)
+    }
+
+    pub(crate) fn mark_proxy_failed(&mut self) {
+        if self.prefix.is_some() {
+            self.disabled_for_session = true;
+        }
+    }
 }
 
 /// The ordered attempts a clone makes: a proxied attempt first when one
@@ -269,5 +329,129 @@ mod tests {
             assert_eq!(plan.current().url, url);
             assert!(!plan.current().via_proxy);
         }
+    }
+
+    fn config_value<'a>(entries: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        entries
+            .iter()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn proxy_configuration_rewrites_the_remote_url_and_is_anonymous() {
+        let entries = github_proxy_config("https://github.com/owner/repo.git", GH_PROXY)
+            .expect("a public GitHub remote is eligible");
+        assert_eq!(config_value(&entries, "credential.helper"), Some(""));
+        assert_eq!(config_value(&entries, "http.version"), Some("HTTP/1.1"));
+        assert_eq!(config_value(&entries, "http.lowSpeedTime"), Some("60"));
+        assert_eq!(
+            config_value(&entries, "fetch.recurseSubmodules"),
+            Some("no")
+        );
+        assert_eq!(
+            config_value(
+                &entries,
+                "url.https://gh-proxy.com/https://github.com/owner/repo.git.insteadOf"
+            ),
+            Some("https://github.com/owner/repo.git")
+        );
+
+        let ssh = github_proxy_config("git@github.com:owner/repo.git", GH_PROXY)
+            .expect("an SSH GitHub remote is eligible");
+        assert_eq!(
+            config_value(
+                &ssh,
+                "url.https://gh-proxy.com/https://github.com/owner/repo.git.insteadOf"
+            ),
+            Some("git@github.com:owner/repo.git")
+        );
+    }
+
+    #[test]
+    fn proxy_configuration_is_skipped_for_ineligible_remotes() {
+        for url in [
+            "https://gitlab.com/owner/repo.git",
+            "https://user@github.com/owner/repo.git",
+            "git@gitlab.com:owner/repo.git",
+            "https://gh-proxy.com/https://github.com/owner/repo.git",
+            "",
+        ] {
+            assert_eq!(github_proxy_config(url, GH_PROXY), None, "{url}");
+        }
+        assert_eq!(
+            github_proxy_config("https://github.com/owner/repo.git", "not-a-url"),
+            None
+        );
+    }
+
+    #[test]
+    fn git_applies_the_proxy_configuration_to_github_urls() {
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let entries = github_proxy_config("git@github.com:owner/repo.git", GH_PROXY)
+            .expect("eligible remote");
+        let mut command = super::super::git_command();
+        command.current_dir(temp.path());
+        for (key, value) in &entries {
+            command.arg("-c").arg(format!("{key}={value}"));
+        }
+        let output = command
+            .args(["ls-remote", "--get-url", "git@github.com:owner/repo.git"])
+            .output()
+            .expect("git should run");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "https://gh-proxy.com/https://github.com/owner/repo.git"
+        );
+    }
+
+    #[test]
+    fn a_failed_proxy_stays_disabled_until_the_prefix_changes() {
+        let mut state = NetworkProxyState::default();
+        state.set_prefix(Some(GH_PROXY.to_string()));
+        assert!(state
+            .proxy_config("https://github.com/owner/repo.git")
+            .is_some());
+        assert!(state
+            .proxy_config("https://gitlab.com/owner/repo.git")
+            .is_none());
+
+        state.mark_proxy_failed();
+        assert!(state
+            .proxy_config("https://github.com/owner/repo.git")
+            .is_none());
+
+        state.set_prefix(Some(GH_PROXY.to_string()));
+        assert!(
+            state
+                .proxy_config("https://github.com/owner/repo.git")
+                .is_none(),
+            "syncing the same prefix must keep the session's failure memory"
+        );
+
+        state.set_prefix(Some("https://ghfast.top/".to_string()));
+        assert!(state
+            .proxy_config("https://github.com/owner/repo.git")
+            .is_some());
+    }
+
+    #[test]
+    fn clearing_the_prefix_disables_proxying() {
+        let mut state = NetworkProxyState::default();
+        state.set_prefix(Some(GH_PROXY.to_string()));
+        state.set_prefix(None);
+        assert!(state
+            .proxy_config("https://github.com/owner/repo.git")
+            .is_none());
+        state.mark_proxy_failed();
+        state.set_prefix(Some(GH_PROXY.to_string()));
+        assert!(state
+            .proxy_config("https://github.com/owner/repo.git")
+            .is_some());
     }
 }

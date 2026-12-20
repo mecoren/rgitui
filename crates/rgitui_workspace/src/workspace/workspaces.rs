@@ -117,6 +117,12 @@ impl Workspace {
                 self.update_settings(cx, |state| state.set_workspace_pinned(&id, pinned));
                 self.reload_home(cx);
             }
+            WorkspaceHomeEvent::SetWorkspaceFetchProxy(id, enabled) => {
+                self.apply_workspace_fetch_proxy(&id, enabled, cx);
+            }
+            WorkspaceHomeEvent::SetRepoProxy(path, enabled) => {
+                self.apply_repo_proxy(&path, enabled, cx);
+            }
             WorkspaceHomeEvent::DeleteWorkspace(id) => self.prompt_delete_workspace(&id, cx),
             WorkspaceHomeEvent::NewWorkspace => self.prompt_new_workspace(cx),
             WorkspaceHomeEvent::RemoveRecent(path) => {
@@ -132,15 +138,16 @@ impl Workspace {
             WorkspaceHomeEvent::RevealRecent(path) => super::layout::open_file_explorer(&path),
             WorkspaceHomeEvent::InitRepository(path) => self.init_repository(path, cx),
             WorkspaceHomeEvent::CloneRepository => {
-                self.dialogs
-                    .repo_clone_dialog
-                    .update(cx, |dialog, cx| dialog.show_visible(None, cx));
+                let proxy_default = self.active_workspace_proxy_enabled(cx);
+                self.dialogs.repo_clone_dialog.update(cx, |dialog, cx| {
+                    dialog.show_visible(None, proxy_default, cx)
+                });
             }
             WorkspaceHomeEvent::Dismissed => self.hide_home(cx),
         }
     }
 
-    fn reload_home(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload_home(&mut self, cx: &mut Context<Self>) {
         self.home.update(cx, |home, cx| home.reload(cx));
     }
 
@@ -245,6 +252,7 @@ impl Workspace {
             self.apply_layout_settings(&snapshot.layout);
             self.sync_detail_split(cx);
             self.update_settings(cx, |state| state.activate_workspace(id));
+            self.sync_network_proxy_to_tabs(cx);
             self.set_active_tab(self.active_tab, cx);
             self.home_visible = false;
             self.set_status_message(
@@ -262,6 +270,111 @@ impl Workspace {
         }
         self.update_command_context(cx);
         cx.notify();
+    }
+
+    /// Persist a workspace's proxy switch. Enabling is refused with a toast
+    /// when the master switch is off or the proxy address is invalid; the open
+    /// tabs pick the change up at once when the workspace is the active one.
+    fn apply_workspace_fetch_proxy(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        if enabled && !self.network_proxy_ready(cx) {
+            self.show_toast(
+                t!("workspace.home.workspace.fetch_proxy_unavailable"),
+                ToastKind::Error,
+                cx,
+            );
+            self.reload_home(cx);
+            return;
+        }
+        let updated = self
+            .update_settings(cx, |state| state.set_workspace_fetch_proxy(id, enabled))
+            .unwrap_or(false);
+        if updated && self.active_workspace_id.as_deref() == Some(id) {
+            self.sync_network_proxy_to_tabs(cx);
+        }
+        self.reload_home(cx);
+    }
+
+    /// Persist a repository's explicit proxy switch and apply it to its open
+    /// tab immediately.
+    fn apply_repo_proxy(&mut self, path: &std::path::Path, enabled: bool, cx: &mut Context<Self>) {
+        if enabled && !self.network_proxy_ready(cx) {
+            self.show_toast(
+                t!("workspace.home.workspace.fetch_proxy_unavailable"),
+                ToastKind::Error,
+                cx,
+            );
+            self.reload_home(cx);
+            return;
+        }
+        self.update_settings(cx, |state| state.set_repo_proxy(path, enabled));
+        self.sync_network_proxy_to_tabs(cx);
+        self.reload_home(cx);
+    }
+
+    /// Toggle the open workspace's proxy switch from the title bar.
+    pub(super) fn toggle_active_workspace_fetch_proxy(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.active_workspace_id.clone() else {
+            return;
+        };
+        let enabled = cx
+            .try_global::<SettingsState>()
+            .and_then(|state| state.workspace(&id))
+            .is_some_and(|workspace| workspace.fetch_proxy);
+        self.apply_workspace_fetch_proxy(&id, !enabled, cx);
+        cx.notify();
+    }
+
+    /// The master switch and the configured address must both be ready to
+    /// enable proxy for a workspace or repository.
+    fn network_proxy_ready(&self, cx: &Context<Self>) -> bool {
+        cx.try_global::<SettingsState>().is_some_and(|state| {
+            state
+                .settings()
+                .git
+                .clone_proxy
+                .effective_prefix()
+                .is_some()
+        })
+    }
+
+    /// Whether the clone dialog's proxy button should start on: only when the
+    /// master switch and the active workspace's proxy switch are both on.
+    pub(super) fn active_workspace_proxy_enabled(&self, cx: &Context<Self>) -> bool {
+        let Some(state) = cx.try_global::<SettingsState>() else {
+            return false;
+        };
+        if !state.settings().git.clone_proxy.enabled {
+            return false;
+        }
+        self.active_workspace_id
+            .as_deref()
+            .and_then(|id| state.workspace(id))
+            .is_some_and(|workspace| workspace.fetch_proxy)
+    }
+
+    /// The GitHub proxy prefix a repository should use in the active
+    /// workspace, or `None` when it should connect directly.
+    pub(super) fn network_proxy_prefix_for(
+        &self,
+        repo_path: &std::path::Path,
+        cx: &Context<Self>,
+    ) -> Option<String> {
+        let state = cx.try_global::<SettingsState>()?;
+        state.effective_network_proxy_prefix(self.active_workspace_id.as_deref(), repo_path)
+    }
+
+    /// Applies the active workspace's proxy settings (including per-repository
+    /// overrides) to every open tab.
+    pub(super) fn sync_network_proxy_to_tabs(&mut self, cx: &mut Context<Self>) {
+        let workspace_id = self.active_workspace_id.clone();
+        for tab in &self.tabs {
+            let repo_path = tab.project.read(cx).repo_path().to_path_buf();
+            let prefix = cx.try_global::<SettingsState>().and_then(|state| {
+                state.effective_network_proxy_prefix(workspace_id.as_deref(), &repo_path)
+            });
+            tab.project
+                .update(cx, |project, _| project.set_network_proxy(prefix));
+        }
     }
 
     /// Moves the open tabs out of the window and keeps them for a quick

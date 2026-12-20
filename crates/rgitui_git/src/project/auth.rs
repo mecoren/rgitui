@@ -547,7 +547,7 @@ fn host_matches(provider_host: &str, remote_host: &str) -> bool {
     !ph.is_empty() && (ph == rh || rh.ends_with(&format!(".{ph}")))
 }
 
-fn resolve_remote_url(repo_path: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn resolve_remote_url(repo_path: &Path, args: &[&str]) -> Option<String> {
     if let Some(url) = clone_source_url(args) {
         return Some(url);
     }
@@ -555,6 +555,21 @@ fn resolve_remote_url(repo_path: &Path, args: &[&str]) -> Option<String> {
     let repo = git2::Repository::open(repo_path).ok()?;
     let remote = repo.find_remote(&remote_name).ok()?;
     remote.url().ok().map(str::to_string)
+}
+
+/// The raw URL stored for the remote named by `args`, before libgit2 applies
+/// any `url.<base>.insteadOf` rewrite from the repository's config.
+///
+/// Proxy eligibility has to be decided from what the user configured, not from
+/// a URL that a local rewrite rule already pointed somewhere else.
+pub(crate) fn resolve_raw_remote_url(repo_path: &Path, args: &[&str]) -> Option<String> {
+    if let Some(url) = clone_source_url(args) {
+        return Some(url);
+    }
+    let remote_name = extract_remote_name(args)?;
+    let repo = git2::Repository::open(repo_path).ok()?;
+    let config = repo.config().ok()?;
+    config.get_string(&format!("remote.{remote_name}.url")).ok()
 }
 
 /// The repository URL a `git clone` invocation names, when `args` is a clone.

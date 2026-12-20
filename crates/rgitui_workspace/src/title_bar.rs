@@ -45,6 +45,13 @@ pub struct PanelToggles {
     pub right_panel_hidden: bool,
 }
 
+/// The open workspace's fetch-proxy switch, for its title-bar button.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FetchProxyToggle {
+    pub enabled: bool,
+    pub address_available: bool,
+}
+
 /// The application title bar.
 #[derive(IntoElement)]
 pub struct TitleBar {
@@ -74,6 +81,7 @@ pub struct TitleBar {
     on_identity_click: Option<ClickHandler>,
     on_background_tasks_click: Option<ClickHandler>,
     panel_toggles: Option<(PanelToggles, ClickHandler, ClickHandler)>,
+    fetch_proxy_toggle: Option<(FetchProxyToggle, ClickHandler)>,
     /// Shown in place of the repository and branch by a window that is not
     /// the workspace (the settings window).
     window_title: Option<SharedString>,
@@ -113,6 +121,7 @@ impl TitleBar {
             on_identity_click: None,
             on_background_tasks_click: None,
             panel_toggles: None,
+            fetch_proxy_toggle: None,
             window_title: None,
             hints: true,
         }
@@ -168,6 +177,16 @@ impl TitleBar {
         on_right_panel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.panel_toggles = Some((state, Box::new(on_sidebar), Box::new(on_right_panel)));
+        self
+    }
+
+    /// The open workspace's fetch-proxy toggle.
+    pub fn fetch_proxy_toggle(
+        mut self,
+        state: FetchProxyToggle,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.fetch_proxy_toggle = Some((state, Box::new(on_click)));
         self
     }
 
@@ -395,6 +414,48 @@ impl TitleBar {
                         .animated(ElementId::Name(id.into())),
                 )
                 // The pointer coming onto the button moves its icon, as in Argus.
+                .child(icon_probe(ElementId::Name(id.into()))),
+        );
+        hover_face(
+            button,
+            ElementId::Name(id.into()),
+            Face::new(transparent(Some(hover_bg)), hover_bg, active_bg),
+            window,
+            cx,
+        )
+    }
+
+    /// A title-bar toggle whose icon colour carries the on/off state.
+    fn render_toggle_icon_button(
+        id: &'static str,
+        icon: IconName,
+        tooltip: SharedString,
+        icon_color: Color,
+        on_click: ClickHandler,
+        colors: &rgitui_theme::ThemeColors,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let hover_bg = colors.ghost_element_hover;
+        let active_bg = colors.ghost_element_active;
+        let button = claim_presses(
+            div()
+                .id(id)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(rgitui_theme::rems_from_px(24.))
+                .rounded_medium()
+                .cursor_pointer()
+                .tooltip(Tooltip::text(tooltip))
+                .on_click(on_click)
+                .child(
+                    Icon::new(icon)
+                        .size(IconSize::Small)
+                        .color(icon_color)
+                        .animated(ElementId::Name(id.into())),
+                )
                 .child(icon_probe(ElementId::Name(id.into()))),
         );
         hover_face(
@@ -1025,6 +1086,31 @@ impl RenderOnce for TitleBar {
                     window,
                     cx,
                 ));
+        }
+        if let Some((state, on_click)) = self.fetch_proxy_toggle {
+            let (tooltip, icon_color) = if !state.enabled {
+                (t!("workspace.home.workspace.fetch_proxy"), Color::Muted)
+            } else if state.address_available {
+                (
+                    t!("workspace.home.workspace.fetch_proxy_off"),
+                    Color::Accent,
+                )
+            } else {
+                (
+                    t!("workspace.home.workspace.fetch_proxy_unavailable"),
+                    Color::Warning,
+                )
+            };
+            controls = controls.child(Self::render_toggle_icon_button(
+                "title-fetch-proxy",
+                IconName::Fetch,
+                tooltip,
+                icon_color,
+                on_click,
+                &colors,
+                window,
+                cx,
+            ));
         }
         bar = bar.child(controls);
 

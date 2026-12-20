@@ -1135,8 +1135,9 @@ pub(super) fn subscribe_repo_opener(cx: &mut Context<Workspace>, repo_opener: &E
             RepoOpenerEvent::Dismissed => {}
             RepoOpenerEvent::ShowCloneDialog => {
                 // Show the clone dialog when user clicks Clone button
+                let proxy_default = this.active_workspace_proxy_enabled(cx);
                 this.dialogs.repo_clone_dialog.update(cx, |d, cx| {
-                    d.show_visible(None, cx);
+                    d.show_visible(None, proxy_default, cx);
                 });
             }
         },
@@ -4357,9 +4358,19 @@ pub(super) fn subscribe_repo_clone_dialog(
     cx.subscribe(
         repo_clone_dialog,
         |this, _cd, event: &RepoCloneEvent, cx| match event {
-            RepoCloneEvent::CloneRepo { url, path } => {
+            RepoCloneEvent::CloneRepo {
+                url,
+                path,
+                proxy_enabled,
+            } => {
                 let url = url.clone();
                 let path = path.clone();
+                let proxy_prefix = if *proxy_enabled {
+                    cx.try_global::<rgitui_settings::SettingsState>()
+                        .and_then(|state| state.settings().git.clone_proxy.effective_prefix())
+                } else {
+                    None
+                };
                 // The home screen also exposes Clone, so create a short-lived
                 // project entity when there is no active repository to own the
                 // operation. It is kept alive until the clone task completes.
@@ -4387,7 +4398,9 @@ pub(super) fn subscribe_repo_clone_dialog(
                 let dialog = this.dialogs.repo_clone_dialog.clone();
                 let finish_url = url.clone();
                 let finish_path = path.clone();
-                let task = project.update(cx, |proj, cx| proj.clone_repo(&url, &path, cx));
+                let task = project.update(cx, |proj, cx| {
+                    proj.clone_repo(&url, &path, proxy_prefix, cx)
+                });
                 cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
                     let _project_keepalive = project;
                     let outcome = match task.await {

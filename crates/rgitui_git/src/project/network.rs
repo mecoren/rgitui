@@ -10,9 +10,12 @@ use crate::progress::NetworkProgress;
 use crate::types::*;
 
 use super::argsafe::{validate_branch_name, validate_remote_name};
-use super::auth::run_git_network_command;
+use super::auth::{
+    resolve_raw_remote_url, run_git_network_command, run_git_network_command_with_config,
+};
 use super::autostash::{pending_autostash, AutostashRestore};
 use super::local_ops::format_path_list;
+use super::proxy::NetworkProxyState;
 use super::{
     head_branch_name, pull_target, push_target, repo_has_worktree_changes, GitProject,
     GitProjectEvent, RefreshData,
@@ -123,44 +126,80 @@ impl LocalChangesBlock {
     }
 }
 
-/// Run `git pull` in `worktree_path` and work out what it left behind.
-///
-/// Whether uncommitted changes stop the pull is `local_changes`' call. Under
-/// [`PullLocalChanges::GitDecides`] nothing is checked up front: git refuses on
-/// its own, touching nothing, when an incoming commit would overwrite one, and
-/// that refusal comes back as a [`PullFailure`] marked as blocked.
-fn run_pull(
+/// Config entries as the borrowed `-c` pairs the git runner expects.
+fn config_refs(entries: &[(String, String)]) -> Vec<(&str, &str)> {
+    entries
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect()
+}
+
+/// The proxy configuration for `args` in `worktree_path`, when the remote URL
+/// is GitHub and the proxy has not already failed this session.
+fn proxy_config_for_args(
+    worktree_path: &Path,
+    args: &[&str],
+    proxy: &NetworkProxyState,
+) -> Option<Vec<(String, String)>> {
+    let remote_url = resolve_raw_remote_url(worktree_path, args)?;
+    proxy.proxy_config(&remote_url)
+}
+
+/// Whether a failed proxy attempt may be retried directly without disturbing
+/// work already in progress: the checkout must still be clean, with no
+/// unresolved entries and no autostash waiting to be restored.
+fn pull_can_fall_back(repo: &Repository) -> bool {
+    repo.state() == git2::RepositoryState::Clean
+        && repo
+            .index()
+            .map(|index| !index.has_conflicts())
+            .unwrap_or(false)
+        && pending_autostash(repo).is_none()
+}
+
+/// Fetch `remote_name`, trying the proxy first when configured. On a proxy
+/// failure the direct route gets one attempt and `true` is returned so the
+/// caller can remember the failure for this session.
+fn run_fetch_with_proxy(
     worktree_path: &Path,
     remote_name: &str,
-    branch_name: &str,
-    local_changes: PullLocalChanges,
     progress: &NetworkProgress,
-) -> Result<PullReport, PullFailure> {
-    validate_remote_name(remote_name)?;
-    validate_branch_name(branch_name)?;
-
-    let state_before = {
-        let repo = Repository::open(worktree_path)?;
-        if local_changes == PullLocalChanges::RequireClean && repo_has_worktree_changes(&repo)? {
-            return Err(PullFailure {
-                error: error(msg!(
-                    "git.error.clean_worktree_required",
-                    operation = GitOperationKind::Pull.name()
-                )),
-                blocked_by_local_changes: true,
-            });
+    proxy: &NetworkProxyState,
+) -> (Result<Option<String>>, bool) {
+    let args = ["fetch", "--prune", remote_name];
+    if let Some(entries) = proxy_config_for_args(worktree_path, &args, proxy) {
+        let config = config_refs(&entries);
+        match run_git_network_command_with_config(
+            worktree_path,
+            &args,
+            Some(progress),
+            &config,
+            None,
+            true,
+        ) {
+            Ok(details) => return (Ok(details), false),
+            Err(error) => {
+                log::info!("fetch: proxy attempt failed, retrying directly: {}", error);
+                progress.clear();
+                let notice = rgitui_i18n::t!("git.fetch.proxy_fallback");
+                progress.push(&notice);
+                let direct = run_git_network_command(worktree_path, &args, Some(progress));
+                return (direct, true);
+            }
         }
-        repo.state()
-    };
-
-    let mut args = vec!["pull"];
-    if local_changes == PullLocalChanges::Autostash {
-        args.push("--autostash");
     }
-    args.push(remote_name);
-    args.push(branch_name);
+    (
+        run_git_network_command(worktree_path, &args, Some(progress)),
+        false,
+    )
+}
 
-    match run_git_network_command(worktree_path, &args, Some(progress)) {
+fn pull_report_from_result(
+    worktree_path: &Path,
+    state_before: git2::RepositoryState,
+    result: Result<Option<String>>,
+) -> Result<PullReport, PullFailure> {
+    match result {
         Ok(output) => {
             let up_to_date = output
                 .as_deref()
@@ -205,6 +244,113 @@ fn run_pull(
             }
         }
     }
+}
+
+/// Run `git pull` in `worktree_path` and work out what it left behind.
+///
+/// Whether uncommitted changes stop the pull is `local_changes`' call. Under
+/// [`PullLocalChanges::GitDecides`] nothing is checked up front: git refuses on
+/// its own, touching nothing, when an incoming commit would overwrite one, and
+/// that refusal comes back as a [`PullFailure`] marked as blocked.
+fn run_pull_with_proxy(
+    worktree_path: &Path,
+    remote_name: &str,
+    branch_name: &str,
+    local_changes: PullLocalChanges,
+    progress: &NetworkProgress,
+    proxy: &NetworkProxyState,
+) -> (Result<PullReport, PullFailure>, bool) {
+    if let Err(error) = validate_remote_name(remote_name) {
+        return (Err(error.into()), false);
+    }
+    if let Err(error) = validate_branch_name(branch_name) {
+        return (Err(error.into()), false);
+    }
+
+    let state_before = {
+        let repo = match Repository::open(worktree_path) {
+            Ok(repo) => repo,
+            Err(error) => return (Err(error.into()), false),
+        };
+        if local_changes == PullLocalChanges::RequireClean {
+            match repo_has_worktree_changes(&repo) {
+                Ok(true) => {
+                    return (
+                        Err(PullFailure {
+                            error: error(msg!(
+                                "git.error.clean_worktree_required",
+                                operation = GitOperationKind::Pull.name()
+                            )),
+                            blocked_by_local_changes: true,
+                        }),
+                        false,
+                    )
+                }
+                Ok(false) => {}
+                Err(error) => return (Err(error.into()), false),
+            }
+        }
+        repo.state()
+    };
+
+    let mut args = vec!["pull"];
+    if local_changes == PullLocalChanges::Autostash {
+        args.push("--autostash");
+    }
+    args.push(remote_name);
+    args.push(branch_name);
+
+    if let Some(entries) = proxy_config_for_args(worktree_path, &args, proxy) {
+        let config = config_refs(&entries);
+        let result = run_git_network_command_with_config(
+            worktree_path,
+            &args,
+            Some(progress),
+            &config,
+            None,
+            true,
+        );
+        return match result {
+            Ok(output) => (
+                pull_report_from_result(worktree_path, state_before, Ok(output)),
+                false,
+            ),
+            Err(proxy_error) => {
+                match pull_report_from_result(worktree_path, state_before, Err(proxy_error)) {
+                    // The proxy got far enough for git to stop on a conflict.
+                    Ok(report) => (Ok(report), false),
+                    // A local-change refusal is a pull outcome, not a proxy failure.
+                    Err(failure) if failure.blocked_by_local_changes => (Err(failure), false),
+                    Err(failure) => {
+                        let can_fall_back = Repository::open(worktree_path)
+                            .ok()
+                            .is_some_and(|repo| pull_can_fall_back(&repo));
+                        if !can_fall_back {
+                            return (Err(failure), false);
+                        }
+                        log::info!(
+                            "pull: proxy attempt failed, retrying directly: {}",
+                            failure.error
+                        );
+                        progress.clear();
+                        let notice = rgitui_i18n::t!("git.pull.proxy_fallback");
+                        progress.push(&notice);
+                        let direct = run_git_network_command(worktree_path, &args, Some(progress));
+                        (
+                            pull_report_from_result(worktree_path, state_before, direct),
+                            true,
+                        )
+                    }
+                }
+            }
+        };
+    }
+
+    let direct = run_git_network_command(worktree_path, &args, Some(progress));
+    (
+        pull_report_from_result(worktree_path, state_before, direct),
+        false,
+    )
 }
 
 /// Delete `branch_name` on `remote_name`, returning what git printed.
@@ -407,6 +553,7 @@ impl GitProject {
         let refresh = self.operation_refresh(worktree_path);
         let progress = NetworkProgress::new();
         let task_progress = progress.clone();
+        let proxy = self.network_proxy.clone();
         let operation_id = self.begin_network_operation(
             GitOperationKind::Fetch,
             msg!("git.fetch.running", remote = &remote_name),
@@ -417,22 +564,33 @@ impl GitProject {
             cx,
         );
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let result: anyhow::Result<(Option<String>, RefreshData)> = cx
+            let result: (anyhow::Result<(Option<String>, RefreshData)>, bool) = cx
                 .background_executor()
                 .spawn(async move {
-                    validate_remote_name(&task_remote_name)?;
-                    let details = run_git_network_command(
-                        &task_worktree_path,
-                        &["fetch", "--prune", &task_remote_name],
-                        Some(&task_progress),
-                    )?;
-                    let data = refresh.gather()?;
-                    anyhow::Ok((details, data))
+                    let (fetch_result, proxy_failed) = match validate_remote_name(&task_remote_name)
+                    {
+                        Ok(()) => run_fetch_with_proxy(
+                            &task_worktree_path,
+                            &task_remote_name,
+                            &task_progress,
+                            &proxy,
+                        ),
+                        Err(error) => (Err(error), false),
+                    };
+                    let result = fetch_result.and_then(|details| {
+                        let data = refresh.gather()?;
+                        anyhow::Ok((details, data))
+                    });
+                    (result, proxy_failed)
                 })
                 .await;
 
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
+                    let (result, proxy_failed) = result;
+                    if proxy_failed {
+                        this.network_proxy.mark_proxy_failed();
+                    }
                     match result {
                         Ok((details, data)) => {
                             this.apply_operation_refresh(data, cx);
@@ -526,6 +684,7 @@ impl GitProject {
         let refresh = self.operation_refresh(worktree_path);
         let progress = NetworkProgress::new();
         let task_progress = progress.clone();
+        let proxy = self.network_proxy.clone();
         let operation_id = self.begin_network_operation(
             GitOperationKind::Pull,
             if local_changes == PullLocalChanges::Autostash {
@@ -548,23 +707,31 @@ impl GitProject {
             cx,
         );
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let result: Result<(PullReport, RefreshData), PullFailure> = cx
+            let result: (Result<(PullReport, RefreshData), PullFailure>, bool) = cx
                 .background_executor()
                 .spawn(async move {
-                    let report = run_pull(
+                    let (pull_result, proxy_failed) = run_pull_with_proxy(
                         &task_worktree_path,
                         &task_remote_name,
                         &task_branch_name,
                         local_changes,
                         &task_progress,
-                    )?;
-                    let data = refresh.gather()?;
-                    Ok((report, data))
+                        &proxy,
+                    );
+                    let result = pull_result.and_then(|report| {
+                        let data = refresh.gather()?;
+                        Ok((report, data))
+                    });
+                    (result, proxy_failed)
                 })
                 .await;
 
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
+                    let (result, proxy_failed) = result;
+                    if proxy_failed {
+                        this.network_proxy.mark_proxy_failed();
+                    }
                     let finish = |this: &Self,
                                   state: GitOperationState,
                                   summary: Message,
@@ -1252,13 +1419,213 @@ mod tests {
         checkout: &TempRepo,
         local_changes: PullLocalChanges,
     ) -> Result<PullReport, PullFailure> {
-        run_pull(
+        run_pull_with_proxy(
             checkout.path(),
             "origin",
             "main",
             local_changes,
             &NetworkProgress::new(),
+            &NetworkProxyState::default(),
         )
+        .0
+    }
+
+    fn unreachable_proxy_prefix() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local port");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+        format!("http://127.0.0.1:{port}/")
+    }
+
+    fn file_url(path: &Path) -> String {
+        let text = path.to_string_lossy().replace('\\', "/");
+        if cfg!(windows) {
+            format!("file:///{}", text.trim_start_matches('/'))
+        } else {
+            format!("file://{text}")
+        }
+    }
+
+    /// A checkout whose `origin` is a GitHub URL rewritten by the repository's
+    /// own config to a local bare repository under `owner/repo.git`. The proxy
+    /// rewrite matches the full URL, which is longer than the repository's
+    /// `https://github.com/` prefix, so a proxy attempt goes to the unreachable
+    /// local port while the direct retry reaches the local bare repository.
+    struct ProxiedCheckout {
+        _root: tempfile::TempDir,
+        source: TempRepo,
+        checkout: TempRepo,
+        bare: std::path::PathBuf,
+    }
+
+    impl ProxiedCheckout {
+        fn new() -> Self {
+            let source = TempRepo::init();
+            source.commit_file("shared.txt", BASE, "add shared");
+
+            let root = tempfile::TempDir::new().expect("temp root");
+            let bare = root.path().join("owner").join("repo.git");
+            git2::Repository::init_bare(&bare).expect("init bare remote");
+            let bare_arg = bare.to_string_lossy().into_owned();
+            git(&source, &["push", &bare_arg, "main:main"]);
+
+            let base = format!("{}/", file_url(root.path()).trim_end_matches('/'));
+            let checkout = TempRepo::init();
+            git(
+                &checkout,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://github.com/owner/repo.git",
+                ],
+            );
+            git(
+                &checkout,
+                &[
+                    "config",
+                    &format!("url.{base}.insteadOf"),
+                    "https://github.com/",
+                ],
+            );
+            for (key, value) in [
+                ("pull.rebase", "false"),
+                ("pull.ff", "true"),
+                ("merge.autoStash", "false"),
+                ("rebase.autoStash", "false"),
+                ("commit.gpgSign", "false"),
+            ] {
+                git(&checkout, &["config", key, value]);
+            }
+            git(&checkout, &["fetch", "origin"]);
+            git(&checkout, &["checkout", "-B", "main", "origin/main"]);
+            git(
+                &checkout,
+                &["branch", "--set-upstream-to=origin/main", "main"],
+            );
+
+            Self {
+                _root: root,
+                source,
+                checkout,
+                bare,
+            }
+        }
+
+        fn advance_remote(&self, contents: &str) {
+            self.source
+                .commit_file("shared.txt", contents, "their change");
+            let bare_arg = self.bare.to_string_lossy().into_owned();
+            git(&self.source, &["push", &bare_arg, "main:main"]);
+        }
+    }
+
+    fn progress_mentions_proxy(progress: &NetworkProgress) -> bool {
+        progress.lines().iter().any(|line| {
+            line.contains("Proxy fetch failed")
+                || line.contains("Proxy pull failed")
+                || line.contains("代理")
+        })
+    }
+
+    fn configured_origin_url(checkout: &TempRepo) -> String {
+        git(checkout, &["config", "--get", "remote.origin.url"])
+    }
+
+    #[test]
+    fn a_fetch_falls_back_to_the_direct_route_after_the_proxy_fails() {
+        let setup = ProxiedCheckout::new();
+        setup.advance_remote(&BASE.replace("one", "theirs"));
+        let mut proxy = NetworkProxyState::default();
+        proxy.set_prefix(Some(unreachable_proxy_prefix()));
+        let progress = NetworkProgress::new();
+
+        let (result, proxy_failed) =
+            run_fetch_with_proxy(setup.checkout.path(), "origin", &progress, &proxy);
+
+        assert!(proxy_failed);
+        result.expect("the direct fetch should succeed");
+        assert_eq!(
+            git(&setup.checkout, &["rev-parse", "refs/remotes/origin/main"]),
+            git(&setup.source, &["rev-parse", "main"]),
+        );
+        assert!(
+            progress_mentions_proxy(&progress),
+            "no fallback notice in {:?}",
+            progress.lines()
+        );
+        assert_eq!(
+            configured_origin_url(&setup.checkout),
+            "https://github.com/owner/repo.git"
+        );
+    }
+
+    #[test]
+    fn a_remembered_proxy_failure_skips_the_proxy_attempt() {
+        let setup = ProxiedCheckout::new();
+        setup.advance_remote(&BASE.replace("one", "theirs"));
+        let mut proxy = NetworkProxyState::default();
+        proxy.set_prefix(Some(unreachable_proxy_prefix()));
+        proxy.mark_proxy_failed();
+        let progress = NetworkProgress::new();
+
+        let (result, proxy_failed) =
+            run_fetch_with_proxy(setup.checkout.path(), "origin", &progress, &proxy);
+
+        assert!(!proxy_failed);
+        result.expect("the direct fetch should succeed");
+        assert!(
+            !progress_mentions_proxy(&progress),
+            "the remembered failure should skip the proxy attempt: {:?}",
+            progress.lines()
+        );
+    }
+
+    #[test]
+    fn a_pull_falls_back_to_the_direct_route_after_the_proxy_fails() {
+        let setup = ProxiedCheckout::new();
+        let theirs = BASE.replace("one", "theirs");
+        setup.advance_remote(&theirs);
+        let mut proxy = NetworkProxyState::default();
+        proxy.set_prefix(Some(unreachable_proxy_prefix()));
+        let progress = NetworkProgress::new();
+
+        let (result, proxy_failed) = run_pull_with_proxy(
+            setup.checkout.path(),
+            "origin",
+            "main",
+            PullLocalChanges::GitDecides,
+            &progress,
+            &proxy,
+        );
+
+        assert!(proxy_failed);
+        let report = result.expect("the direct pull should succeed");
+        assert_eq!(report.outcome, PullOutcome::Updated);
+        assert_eq!(read(&setup.checkout, "shared.txt"), theirs);
+        assert!(
+            progress_mentions_proxy(&progress),
+            "no fallback notice in {:?}",
+            progress.lines()
+        );
+        assert_eq!(
+            configured_origin_url(&setup.checkout),
+            "https://github.com/owner/repo.git"
+        );
+    }
+
+    #[test]
+    fn only_a_clean_checkout_may_fall_back_to_a_direct_pull() {
+        let (_remote, checkout) = remote_and_checkout(false);
+        let repo = Repository::open(checkout.path()).unwrap();
+        assert!(pull_can_fall_back(&repo));
+        drop(repo);
+
+        let (_remote, conflicted) = diverged_with_uncommitted_change(false);
+        pull(&conflicted, PullLocalChanges::Autostash).unwrap();
+        let repo = Repository::open(conflicted.path()).unwrap();
+        assert!(pending_autostash(&repo).is_some());
+        assert!(!pull_can_fall_back(&repo));
     }
 
     /// The remote and the checkout each commit a different first line of

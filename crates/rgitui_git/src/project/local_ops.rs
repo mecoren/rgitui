@@ -3313,9 +3313,15 @@ impl GitProject {
         &mut self,
         url: &str,
         path: &std::path::Path,
+        proxy_prefix: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        log::info!("clone_repo: url={}, path={}", url, path.display());
+        log::info!(
+            "clone_repo: url={}, path={}, proxy={}",
+            url,
+            path.display(),
+            proxy_prefix.is_some()
+        );
         let url = url.to_string();
         let path = path.to_path_buf();
         let progress = crate::NetworkProgress::new();
@@ -3344,7 +3350,6 @@ impl GitProject {
                     let path_existed = path_inner.exists();
                     let resettable = clone_destination_is_resettable(&path_inner);
                     let original_url = url_inner.clone();
-                    let proxy_prefix = current_git_auth_runtime().clone_proxy_prefix;
                     let mut plan =
                         CloneAttemptPlan::new(&original_url, proxy_prefix.as_deref());
                     loop {

@@ -8,10 +8,11 @@ use gpui::{
 };
 use rgitui_git::NetworkProgress;
 use rgitui_i18n::{key, t};
+use rgitui_settings::SettingsState;
 use rgitui_theme::{ActiveTheme, Color, StyledExt};
 use rgitui_ui::{
     Button, ButtonSize, ButtonStyle, Icon, IconName, IconSize, Label, Scrollbar, Spinner,
-    SpinnerSize, TextInput, TextInputEvent, TintColor, Tooltip,
+    SpinnerSize, Switch, TextInput, TextInputEvent, TintColor, Tooltip,
 };
 
 use crate::dialog_frame::{field, field_note, Dialog, DIALOG_WIDTH_WIDE};
@@ -26,6 +27,7 @@ pub enum RepoCloneEvent {
     CloneRepo {
         url: String,
         path: PathBuf,
+        proxy_enabled: bool,
     },
     /// The user asked to stop the clone bound to this dialog.
     CancelClone {
@@ -73,6 +75,9 @@ pub struct RepoCloneDialog {
     /// Set when the last clone attempt failed, so the user can fix the URL/path
     /// and retry without re-entering everything.
     error: Option<String>,
+    /// Whether this clone should try the configured proxy first. Starts from
+    /// the active workspace's proxy switch and can be toggled for this clone.
+    proxy_enabled: bool,
 }
 
 impl RepoCloneDialog {
@@ -122,6 +127,7 @@ impl RepoCloneDialog {
             output_scroll: ScrollHandle::new(),
             output_last_line: None,
             error: None,
+            proxy_enabled: false,
         }
     }
 
@@ -136,7 +142,12 @@ impl RepoCloneDialog {
         self.visible
     }
 
-    pub fn show_visible(&mut self, default_path: Option<String>, cx: &mut Context<Self>) {
+    pub fn show_visible(
+        &mut self,
+        default_path: Option<String>,
+        proxy_default: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.visible = true;
         self.pending_focus = true;
         self.cloning = false;
@@ -145,6 +156,15 @@ impl RepoCloneDialog {
         self.started_at = None;
         self.reset_output_view();
         self.error = None;
+        let proxy_ready = cx.try_global::<SettingsState>().is_some_and(|state| {
+            state
+                .settings()
+                .git
+                .clone_proxy
+                .effective_prefix()
+                .is_some()
+        });
+        self.proxy_enabled = proxy_default && proxy_ready;
         self.url_editor.update(cx, |e, cx| e.clear(cx));
 
         self.path_editor.update(cx, |e, cx| {
@@ -202,6 +222,7 @@ impl RepoCloneDialog {
         cx.emit(RepoCloneEvent::CloneRepo {
             url,
             path: path_buf,
+            proxy_enabled: self.proxy_enabled,
         });
         cx.notify();
     }
@@ -583,13 +604,52 @@ impl Render for RepoCloneDialog {
         let inline_details = (self.cloning && self.details_open)
             .then(|| self.render_clone_details(cx).into_any_element());
 
+        let proxy_controls = cx
+            .try_global::<SettingsState>()
+            .filter(|state| state.settings().git.clone_proxy.enabled)
+            .map(|state| {
+                let address_available = state.settings().git.clone_proxy.address_prefix().is_some();
+                let control = if address_available {
+                    Switch::new("clone-proxy-toggle", self.proxy_enabled)
+                        .disabled(self.cloning)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if this.cloning {
+                                return;
+                            }
+                            this.proxy_enabled = !this.proxy_enabled;
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                } else {
+                    Label::new(t!("workspace.home.workspace.fetch_proxy_unavailable"))
+                        .caption()
+                        .color(Color::Warning)
+                        .into_any_element()
+                };
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        Label::new(t!("clone_dialog.proxy"))
+                            .caption()
+                            .color(Color::Muted),
+                    )
+                    .child(control)
+            });
+
         let mut dialog = Dialog::new("repo-clone-dialog", t!("clone_dialog.title"))
             .icon(IconName::ArrowDown)
             .width(DIALOG_WIDTH_WIDE)
             .tab_order(tab_order)
             .child(field(t!("clone_dialog.url"), self.url_editor.clone()))
-            .child(field(t!("clone_dialog.path"), path_row))
-            .child(status);
+            .child(field(t!("clone_dialog.path"), path_row));
+        if let Some(controls) = proxy_controls {
+            dialog = dialog.child(controls);
+        }
+        dialog = dialog.child(status);
         if let Some(details) = inline_details {
             dialog = dialog.child(details);
         }

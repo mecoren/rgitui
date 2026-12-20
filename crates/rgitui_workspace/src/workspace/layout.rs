@@ -13,7 +13,9 @@ use rgitui_ui::{
 
 use crate::keymap;
 use crate::update_install::{self, UpdatePhase};
-use crate::{CommandId, PanelToggles, RunningOperation, StatusBar, TitleBar, ToastKind};
+use crate::{
+    CommandId, FetchProxyToggle, PanelToggles, RunningOperation, StatusBar, TitleBar, ToastKind,
+};
 
 use super::tabs::TabDrag;
 use super::{
@@ -191,7 +193,18 @@ impl Workspace {
     /// What every title bar of the main window carries: the workspace
     /// switcher, Home and Open Repository, and the Commands and Help hints.
     fn title_bar_chrome(&self, title: TitleBar, cx: &Context<Self>) -> TitleBar {
-        title
+        let fetch_proxy = self.active_workspace_id.as_deref().and_then(|id| {
+            let state = cx.try_global::<rgitui_settings::SettingsState>()?;
+            if !state.settings().git.clone_proxy.enabled {
+                return None;
+            }
+            let workspace = state.workspace(id)?;
+            Some(FetchProxyToggle {
+                enabled: workspace.fetch_proxy,
+                address_available: state.settings().git.clone_proxy.address_prefix().is_some(),
+            })
+        });
+        let title = title
             .workspace(
                 self.active_workspace_name(cx),
                 cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_workspace_switcher(cx)),
@@ -215,7 +228,17 @@ impl Workspace {
                 self.operations.active_operations.len(),
                 self.operations.background_tasks_open,
                 cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_background_tasks(cx)),
+            );
+        if let Some(state) = fetch_proxy {
+            title.fetch_proxy_toggle(
+                state,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_active_workspace_fetch_proxy(cx)
+                }),
             )
+        } else {
+            title
+        }
     }
 
     /// `width` for the right column, clamped like [`Self::clamp_sidebar_width`].

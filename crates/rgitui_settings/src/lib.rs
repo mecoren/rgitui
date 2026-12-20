@@ -507,6 +507,10 @@ pub struct AppSettings {
     pub layout: LayoutSettings,
     #[serde(default)]
     pub workspaces: Vec<StoredWorkspace>,
+    /// Explicit per-repository proxy switches; a missing entry follows the
+    /// repository's workspace switch.
+    #[serde(default)]
+    pub repo_proxy_overrides: BTreeMap<PathBuf, bool>,
     #[serde(default)]
     pub active_workspace_id: Option<String>,
     #[serde(default)]
@@ -721,6 +725,9 @@ pub struct StoredWorkspace {
     /// follows them as they change; a chosen one is kept.
     #[serde(default)]
     pub named_by_user: bool,
+    /// Whether fetch and pull in this workspace try the GitHub proxy first.
+    #[serde(default)]
+    pub fetch_proxy: bool,
 }
 
 /// The view shown in the right column above the commit panel.
@@ -1361,18 +1368,26 @@ pub struct CloneProxySettings {
 }
 
 impl CloneProxySettings {
-    /// The prefix a clone should use, or `None` when the proxy is off or the
-    /// custom address is not valid.
-    pub fn effective_prefix(&self) -> Option<String> {
-        if !self.enabled {
-            return None;
-        }
+    /// The configured proxy address, regardless of the clone switch.
+    ///
+    /// Workspace fetch/pull proxies have their own switch and reuse this
+    /// address, so the clone toggle must not hide a valid selection from them.
+    pub fn address_prefix(&self) -> Option<String> {
         match self.provider {
             CloneProxyProvider::GhProxyCom | CloneProxyProvider::GhFastTop => {
                 self.provider.builtin_prefix().map(str::to_string)
             }
             CloneProxyProvider::Custom => normalize_clone_proxy_prefix(&self.custom_url),
         }
+    }
+
+    /// The prefix a clone should use, or `None` when the proxy is off or the
+    /// custom address is not valid.
+    pub fn effective_prefix(&self) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        self.address_prefix()
     }
 }
 
@@ -1593,6 +1608,7 @@ impl Default for AppSettings {
             last_workspace: Vec::new(),
             layout: LayoutSettings::default(),
             workspaces: Vec::new(),
+            repo_proxy_overrides: BTreeMap::new(),
             active_workspace_id: None,
             clean_exit: true, // First run is considered clean
             compactness: Compactness::default(),
@@ -1867,6 +1883,72 @@ impl SettingsState {
         }
     }
 
+    pub fn set_workspace_fetch_proxy(&mut self, id: &str, enabled: bool) -> bool {
+        match self.workspace_mut(id) {
+            Some(workspace) => {
+                workspace.fetch_proxy = enabled;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The proxy prefix a workspace's fetch and pull should use. `None` when
+    /// the workspace is missing, its switch is off, the master switch is off,
+    /// or the configured address is invalid.
+    pub fn workspace_fetch_proxy_prefix(&self, id: &str) -> Option<String> {
+        self.workspace(id)
+            .filter(|workspace| workspace.fetch_proxy)
+            .and_then(|_| self.settings.git.clone_proxy.effective_prefix())
+    }
+
+    /// Record a repository's explicit proxy switch.
+    pub fn set_repo_proxy(&mut self, path: &Path, enabled: bool) {
+        self.settings
+            .repo_proxy_overrides
+            .insert(path.to_path_buf(), enabled);
+    }
+
+    /// The repository's explicit proxy switch, or `false` when none is set.
+    pub fn repo_proxy_enabled(&self, path: &Path) -> bool {
+        self.settings
+            .repo_proxy_overrides
+            .get(path)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Whether proxy is effectively on for `path` in `workspace_id`: an
+    /// explicit repository switch wins; otherwise the containing workspace's
+    /// switch decides. The master switch must always be on.
+    pub fn repo_proxy_effective_enabled(&self, path: &Path, workspace_id: Option<&str>) -> bool {
+        if !self.settings.git.clone_proxy.enabled {
+            return false;
+        }
+        self.settings
+            .repo_proxy_overrides
+            .get(path)
+            .copied()
+            .unwrap_or_else(|| {
+                workspace_id
+                    .and_then(|id| self.workspace(id))
+                    .filter(|workspace| workspace.repos.iter().any(|repo| repo == path))
+                    .is_some_and(|workspace| workspace.fetch_proxy)
+            })
+    }
+
+    /// The proxy prefix a specific repository may use in `workspace_id`, or
+    /// `None` when it should connect directly.
+    pub fn effective_network_proxy_prefix(
+        &self,
+        workspace_id: Option<&str>,
+        repo_path: &Path,
+    ) -> Option<String> {
+        let prefix = self.settings.git.clone_proxy.effective_prefix()?;
+        self.repo_proxy_effective_enabled(repo_path, workspace_id)
+            .then_some(prefix)
+    }
+
     /// Creates an empty workspace named `name`, makes it the active one and
     /// returns its id. Repositories opened from here on are saved to it.
     pub fn create_workspace(&mut self, name: &str, layout: LayoutSettings) -> String {
@@ -1881,6 +1963,7 @@ impl SettingsState {
             last_opened_at: now,
             pinned: false,
             named_by_user: true,
+            fetch_proxy: false,
         };
         let id = workspace.id.clone();
         self.settings.workspaces.push(workspace);
@@ -1996,6 +2079,7 @@ impl SettingsState {
                 last_opened_at: now,
                 pinned: false,
                 named_by_user: false,
+                fetch_proxy: false,
             };
             let id = workspace.id.clone();
             self.settings.workspaces.push(workspace);
@@ -2013,7 +2097,7 @@ impl SettingsState {
     /// active workspace are never removed.
     pub fn prune_workspaces(&mut self, keep: usize) {
         let active = self.settings.active_workspace_id.clone();
-        let auto_named = |w: &StoredWorkspace| !w.pinned && !w.named_by_user;
+        let auto_named = |w: &StoredWorkspace| !w.pinned && !w.named_by_user && !w.fetch_proxy;
         // An auto-named active workspace is one of the `keep`, kept first.
         let active_is_auto_named = self.active_workspace().is_some_and(auto_named);
         let keep = keep.saturating_sub(usize::from(active_is_auto_named));
@@ -2070,6 +2154,7 @@ impl SettingsState {
                 last_opened_at: now,
                 pinned: false,
                 named_by_user: false,
+                fetch_proxy: false,
             };
             self.settings.active_workspace_id = Some(workspace.id.clone());
             self.settings.workspaces.push(workspace);
@@ -3097,6 +3182,29 @@ mod tests {
     }
 
     #[test]
+    fn fetch_proxy_address_is_independent_of_the_clone_switch() {
+        let mut proxy = CloneProxySettings {
+            enabled: false,
+            provider: CloneProxyProvider::GhFastTop,
+            custom_url: String::new(),
+        };
+        assert_eq!(proxy.effective_prefix(), None);
+        assert_eq!(
+            proxy.address_prefix().as_deref(),
+            Some("https://ghfast.top/")
+        );
+        proxy.provider = CloneProxyProvider::Custom;
+        assert_eq!(proxy.address_prefix(), None);
+        proxy.custom_url = "https://mirror.example/base".to_string();
+        assert_eq!(
+            proxy.address_prefix().as_deref(),
+            Some("https://mirror.example/base/")
+        );
+        proxy.enabled = true;
+        assert_eq!(proxy.effective_prefix(), proxy.address_prefix());
+    }
+
+    #[test]
     fn auth_runtime_carries_the_clone_proxy_prefix() {
         let mut settings = AppSettings::default();
         settings.git.clone_proxy = CloneProxySettings {
@@ -3831,6 +3939,7 @@ mod tests {
             last_opened_at: opened,
             pinned: false,
             named_by_user: false,
+            fetch_proxy: false,
         }
     }
 
@@ -3894,6 +4003,137 @@ mod tests {
         let workspace = state.workspace(&id).expect("still saved");
         assert_eq!(workspace.name, "Client work");
         assert!(workspace.named_by_user);
+    }
+
+    #[test]
+    fn workspace_fetch_proxy_is_off_by_default_and_round_trips() {
+        let workspace: StoredWorkspace =
+            serde_json::from_str(r#"{"id":"x","name":"x"}"#).expect("parses");
+        assert!(!workspace.fetch_proxy);
+
+        let workspace = StoredWorkspace {
+            fetch_proxy: true,
+            ..workspace
+        };
+        let json = serde_json::to_string(&workspace).expect("serialize");
+        let parsed: StoredWorkspace = serde_json::from_str(&json).expect("reparse");
+        assert!(parsed.fetch_proxy);
+    }
+
+    #[test]
+    fn workspace_proxy_needs_both_the_master_switch_and_a_valid_address() {
+        let mut state = test_settings_state();
+        state.settings.workspaces = vec![stored_workspace("w", "/tmp/w", Utc::now())];
+        state.settings.git.clone_proxy = CloneProxySettings {
+            enabled: false,
+            provider: CloneProxyProvider::Custom,
+            custom_url: String::new(),
+        };
+        assert!(state.set_workspace_fetch_proxy("w", true));
+        assert!(state.workspace("w").expect("workspace").fetch_proxy);
+        assert_eq!(
+            state.workspace_fetch_proxy_prefix("w"),
+            None,
+            "master switch off keeps the workspace direct"
+        );
+        assert!(!state.set_workspace_fetch_proxy("missing", true));
+
+        state.settings.git.clone_proxy.custom_url = "https://mirror.example".to_string();
+        assert_eq!(state.workspace_fetch_proxy_prefix("w"), None);
+        state.settings.git.clone_proxy.enabled = true;
+        assert_eq!(
+            state.workspace_fetch_proxy_prefix("w").as_deref(),
+            Some("https://mirror.example/")
+        );
+        assert!(state.set_workspace_fetch_proxy("w", false));
+        assert_eq!(state.workspace_fetch_proxy_prefix("w"), None);
+    }
+
+    #[test]
+    fn repo_proxy_override_wins_over_the_workspace_and_needs_the_master_switch() {
+        let mut state = test_settings_state();
+        let repo = PathBuf::from("/tmp/w");
+        let mut workspace = stored_workspace("w", "/tmp/w", Utc::now());
+        workspace.fetch_proxy = false;
+        state.settings.workspaces = vec![workspace];
+        state.settings.git.clone_proxy = CloneProxySettings {
+            enabled: true,
+            provider: CloneProxyProvider::GhProxyCom,
+            custom_url: String::new(),
+        };
+
+        assert_eq!(state.effective_network_proxy_prefix(Some("w"), &repo), None);
+        state.set_repo_proxy(&repo, true);
+        assert!(state.repo_proxy_enabled(&repo));
+        assert_eq!(
+            state
+                .effective_network_proxy_prefix(Some("w"), &repo)
+                .as_deref(),
+            Some("https://gh-proxy.com/")
+        );
+
+        state.set_workspace_fetch_proxy("w", true);
+        state.set_repo_proxy(&repo, false);
+        assert_eq!(
+            state.effective_network_proxy_prefix(Some("w"), &repo),
+            None,
+            "a repo's explicit off overrides its workspace"
+        );
+        assert!(!state.repo_proxy_effective_enabled(&repo, Some("w")));
+
+        state.set_repo_proxy(&repo, true);
+        state.settings.git.clone_proxy.enabled = false;
+        assert_eq!(
+            state.effective_network_proxy_prefix(Some("w"), &repo),
+            None,
+            "the master switch always wins"
+        );
+        assert!(!state.repo_proxy_effective_enabled(&repo, Some("w")));
+    }
+
+    #[test]
+    fn repo_proxy_overrides_round_trip_through_json() {
+        let mut settings = AppSettings::default();
+        let repo = PathBuf::from("/tmp/repo");
+        settings.repo_proxy_overrides.insert(repo.clone(), true);
+        let json = serde_json::to_string(&settings).expect("serialize");
+        let parsed: AppSettings = serde_json::from_str(&json).expect("reparse");
+        assert_eq!(parsed.repo_proxy_overrides.get(&repo), Some(&true));
+    }
+
+    #[test]
+    fn duplicating_a_workspace_keeps_its_fetch_proxy_setting() {
+        let mut state = test_settings_state();
+        let mut source = stored_workspace("w", "/tmp/w", Utc::now());
+        source.fetch_proxy = true;
+        state.settings.workspaces = vec![source];
+        let copy_id = state
+            .duplicate_workspace("w", "w copy")
+            .expect("source exists");
+        assert!(state.workspace(&copy_id).expect("copy").fetch_proxy);
+    }
+
+    #[test]
+    fn a_workspace_using_the_fetch_proxy_is_not_pruned() {
+        let mut state = test_settings_state();
+        let now = Utc::now();
+        let mut workspaces: Vec<StoredWorkspace> = (0..5)
+            .map(|i| {
+                stored_workspace(
+                    &format!("auto{i}"),
+                    &format!("/tmp/{i}"),
+                    now + chrono::TimeDelta::seconds(i),
+                )
+            })
+            .collect();
+        workspaces[0].fetch_proxy = true;
+        state.settings.workspaces = workspaces;
+
+        state.prune_workspaces(2);
+
+        let ids = workspace_ids(&state);
+        assert!(ids.contains(&"auto0".to_string()));
+        assert_eq!(ids.len(), 3);
     }
 
     #[test]
