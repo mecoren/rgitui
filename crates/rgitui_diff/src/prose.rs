@@ -675,6 +675,7 @@ impl DiffViewer {
                 if this.row_set() == RowSet::Markdown {
                     this.sync_wrap_list_state();
                     this.highlighted_row = None;
+                    this.apply_pending_change_entry(cx);
                     this.apply_pending_prose_line();
                 }
                 this.request_embedded_images(cx);

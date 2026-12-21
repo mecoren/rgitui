@@ -11,8 +11,8 @@ use rgitui_test_support::ViewTest;
 use crate::image_view::{ImageSide, ImageZoom};
 use crate::views::{ContentState, Presentation, RowSet};
 use crate::{
-    ContentRequest, ContentView, DiffDisplayMode, DiffSource, DiffViewer, DiffViewerEvent,
-    NothingToActOn,
+    ChangeStepOutcome, ContentRequest, ContentView, DiffDisplayMode, DiffSource, DiffViewer,
+    DiffViewerEvent, FileStepDirection, NothingToActOn,
 };
 
 const PATH: &str = "src/main.rs";
@@ -868,5 +868,277 @@ fn a_diff_row_is_shaped_in_the_code_font_not_the_interface_font() {
             }
             assert!(shaped > 0, "the rows have runs to check");
         });
+    });
+}
+
+/// Two one-line replacements ten lines apart: unified rows 0 and 3 are the
+/// hunk headers.
+fn two_hunk_diff() -> FileDiff {
+    FileDiff {
+        path: std::path::PathBuf::from(PATH),
+        old_path: None,
+        hunks: vec![
+            DiffHunk {
+                old_start: 1,
+                old_lines: 1,
+                new_start: 1,
+                new_lines: 1,
+                header: "@@ -1,1 +1,1 @@".into(),
+                lines: vec![
+                    DiffLine::Deletion("old one".into()),
+                    DiffLine::Addition("new one".into()),
+                ],
+            },
+            DiffHunk {
+                old_start: 11,
+                old_lines: 1,
+                new_start: 11,
+                new_lines: 1,
+                header: "@@ -11,1 +11,1 @@".into(),
+                lines: vec![
+                    DiffLine::Deletion("old eleven".into()),
+                    DiffLine::Addition("new eleven".into()),
+                ],
+            },
+        ],
+        additions: 2,
+        deletions: 2,
+        kind: FileChangeKind::Modified,
+        against_first_parent: false,
+    }
+}
+
+fn step(
+    probe: &mut ViewTest<Probe>,
+    direction: FileStepDirection,
+    has_adjacent_file: bool,
+) -> ChangeStepOutcome {
+    viewer(probe, |viewer, cx| {
+        viewer.step_change(direction, has_adjacent_file, cx)
+    })
+}
+
+#[test]
+fn stepping_past_the_last_change_arms_the_hint_before_opening_the_next_file() {
+    let mut probe = ViewTest::open(Probe::new);
+    show(&mut probe, two_hunk_diff(), PATH, DiffSource::Worktree);
+
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Next, true),
+        ChangeStepOutcome::Moved
+    );
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Next, true),
+        ChangeStepOutcome::Moved
+    );
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Next, true),
+        ChangeStepOutcome::Armed
+    );
+    probe.read(|probe, cx| {
+        let viewer = probe.viewer.read(cx);
+        assert_eq!(
+            viewer.highlighted_row,
+            Some(3),
+            "the cursor stays on the last change"
+        );
+        assert_eq!(viewer.file_step_hint, Some(FileStepDirection::Next));
+    });
+
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Next, true),
+        ChangeStepOutcome::StepToFile
+    );
+    probe.read(|probe, cx| {
+        let viewer = probe.viewer.read(cx);
+        assert_eq!(viewer.highlighted_row, Some(3));
+        assert_eq!(
+            viewer.file_step_hint, None,
+            "the hint is gone once it is used"
+        );
+    });
+}
+
+#[test]
+fn stepping_before_the_first_change_arms_the_hint_for_the_previous_file() {
+    let mut probe = ViewTest::open(Probe::new);
+    show(&mut probe, two_hunk_diff(), PATH, DiffSource::Worktree);
+
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Previous, true),
+        ChangeStepOutcome::Moved
+    );
+    probe.read(|probe, cx| assert_eq!(probe.viewer.read(cx).highlighted_row, Some(3)));
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Previous, true),
+        ChangeStepOutcome::Moved
+    );
+    probe.read(|probe, cx| assert_eq!(probe.viewer.read(cx).highlighted_row, Some(0)));
+
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Previous, true),
+        ChangeStepOutcome::Armed
+    );
+    probe.read(|probe, cx| {
+        let viewer = probe.viewer.read(cx);
+        assert_eq!(viewer.highlighted_row, Some(0));
+        assert_eq!(viewer.file_step_hint, Some(FileStepDirection::Previous));
+    });
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Previous, true),
+        ChangeStepOutcome::StepToFile
+    );
+}
+
+#[test]
+fn stepping_at_the_edge_without_another_file_wraps_in_place() {
+    let mut probe = ViewTest::open(Probe::new);
+    show(&mut probe, two_hunk_diff(), PATH, DiffSource::Worktree);
+
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Next, false),
+        ChangeStepOutcome::Moved
+    );
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Next, false),
+        ChangeStepOutcome::Moved
+    );
+    // The third press wraps to the first change instead of hinting a file.
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Next, false),
+        ChangeStepOutcome::Moved
+    );
+    probe.read(|probe, cx| {
+        let viewer = probe.viewer.read(cx);
+        assert_eq!(viewer.highlighted_row, Some(0));
+        assert_eq!(viewer.file_step_hint, None);
+    });
+
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Previous, false),
+        ChangeStepOutcome::Moved
+    );
+    probe.read(|probe, cx| {
+        let viewer = probe.viewer.read(cx);
+        assert_eq!(
+            viewer.highlighted_row,
+            Some(3),
+            "the first change wraps to the last"
+        );
+        assert_eq!(viewer.file_step_hint, None);
+    });
+}
+
+#[test]
+fn a_file_entered_by_stepping_opens_on_its_first_or_last_change() {
+    let source = DiffSource::Commit("abc".into());
+    let mut probe = ViewTest::open(Probe::new);
+
+    viewer(&mut probe, |viewer, cx| {
+        viewer.set_pending_change_entry(FileStepDirection::Next, "src/next.rs".into(), &source, cx);
+    });
+    show(&mut probe, two_hunk_diff(), "src/next.rs", source.clone());
+    probe.read(|probe, cx| {
+        assert_eq!(probe.viewer.read(cx).highlighted_row, Some(0));
+    });
+
+    viewer(&mut probe, |viewer, cx| {
+        viewer.set_pending_change_entry(
+            FileStepDirection::Previous,
+            "src/prev.rs".into(),
+            &source,
+            cx,
+        );
+    });
+    show(&mut probe, two_hunk_diff(), "src/prev.rs", source.clone());
+    probe.read(|probe, cx| {
+        assert_eq!(probe.viewer.read(cx).highlighted_row, Some(3));
+    });
+}
+
+#[test]
+fn a_pending_entry_is_dropped_when_another_file_is_opened_instead() {
+    let source = DiffSource::Commit("abc".into());
+    let mut probe = ViewTest::open(Probe::new);
+
+    viewer(&mut probe, |viewer, cx| {
+        viewer.set_pending_change_entry(
+            FileStepDirection::Next,
+            "src/wanted.rs".into(),
+            &source,
+            cx,
+        );
+    });
+    show(&mut probe, two_hunk_diff(), "src/other.rs", source.clone());
+    probe.read(|probe, cx| {
+        let viewer = probe.viewer.read(cx);
+        assert_eq!(viewer.highlighted_row, None);
+        assert!(viewer.pending_change_entry.is_none());
+    });
+
+    // Selecting the wanted file later does not inherit the stale entry.
+    show(&mut probe, two_hunk_diff(), "src/wanted.rs", source);
+    probe.read(|probe, cx| {
+        assert_eq!(probe.viewer.read(cx).highlighted_row, None);
+    });
+}
+
+#[test]
+fn moving_the_cursor_clears_the_file_step_hint() {
+    let mut probe = ViewTest::open(Probe::new);
+    show(&mut probe, two_hunk_diff(), PATH, DiffSource::Worktree);
+
+    step(&mut probe, FileStepDirection::Next, true);
+    step(&mut probe, FileStepDirection::Next, true);
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Next, true),
+        ChangeStepOutcome::Armed
+    );
+
+    viewer(&mut probe, |viewer, cx| viewer.select_prev_row(cx));
+    probe.read(|probe, cx| {
+        assert_eq!(probe.viewer.read(cx).file_step_hint, None);
+    });
+}
+
+#[test]
+fn a_file_without_changes_still_steps_to_the_next_file() {
+    let mut probe = ViewTest::open(Probe::new);
+    let mut diff = two_hunk_diff();
+    diff.hunks.clear();
+    show(&mut probe, diff, "data.bin", DiffSource::Worktree);
+
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Next, true),
+        ChangeStepOutcome::Armed
+    );
+    probe.read(|probe, cx| {
+        assert_eq!(
+            probe.viewer.read(cx).file_step_hint,
+            Some(FileStepDirection::Next)
+        );
+    });
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Next, true),
+        ChangeStepOutcome::StepToFile
+    );
+}
+
+#[test]
+fn the_armed_file_step_hint_is_drawn_below_the_header() {
+    let mut probe = ViewTest::open(Probe::new);
+    show(&mut probe, two_hunk_diff(), PATH, DiffSource::Worktree);
+    step(&mut probe, FileStepDirection::Next, true);
+    step(&mut probe, FileStepDirection::Next, true);
+    assert_eq!(
+        step(&mut probe, FileStepDirection::Next, true),
+        ChangeStepOutcome::Armed
+    );
+    probe.draw();
+    probe.read(|probe, cx| {
+        assert_eq!(
+            probe.viewer.read(cx).file_step_hint,
+            Some(FileStepDirection::Next)
+        );
     });
 }

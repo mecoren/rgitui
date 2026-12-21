@@ -127,6 +127,31 @@ pub enum DiffViewerEvent {
         path: String,
         range: (u32, u32),
     },
+    /// The next/previous-change control was pressed. The workspace steps the
+    /// cursor inside the file, and at the edge of a multi-file list asks for
+    /// another press to open the neighbouring file.
+    ChangeStepRequested(FileStepDirection),
+}
+
+/// Which way "next/previous change" steps out of the file on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileStepDirection {
+    Next,
+    Previous,
+}
+
+/// What a next/previous-change request did in the file on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeStepOutcome {
+    /// The cursor moved to another change in this file — or wrapped inside
+    /// it when no adjacent file can be stepped to.
+    Moved,
+    /// The file has no change left in this direction and another file can be
+    /// stepped to; the hint is now showing and the same request again opens
+    /// that file.
+    Armed,
+    /// The hint was showing: the caller should open the adjacent file.
+    StepToFile,
 }
 
 /// Why a key press in the viewer did nothing.
@@ -1115,6 +1140,23 @@ pub struct DiffViewer {
     embedded_requests: HashMap<u64, String>,
     /// A source line to bring to the top once the rendered rows exist.
     pending_prose_line: Option<usize>,
+    /// A file opened by stepping to the previous/next file starts its cursor
+    /// on the first (`Next`) or last (`Previous`) change once its rows are
+    /// ready. Kept with the path and source it was meant for, so a selection
+    /// of some other file drops it instead of moving that file's cursor.
+    pending_change_entry: Option<PendingChangeEntry>,
+    /// The armed hint that pressing next/previous change again opens another
+    /// file, while it is on screen.
+    file_step_hint: Option<FileStepDirection>,
+    /// Identifies the current hint so a timer clears only the hint it armed.
+    file_step_hint_epoch: u64,
+}
+
+/// The file a stepped-to entry expects to open.
+struct PendingChangeEntry {
+    direction: FileStepDirection,
+    path: String,
+    source: DiffSource,
 }
 
 /// Whether two file diffs would render identically. Used to skip a refresh that
@@ -1130,6 +1172,9 @@ fn file_diffs_render_equal(a: &FileDiff, b: &FileDiff) -> bool {
 
 /// How long a load may run before the viewer shows a spinner for it.
 const LOADING_INDICATOR_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// How long the "press again to go to the next file" hint stays on screen.
+const FILE_STEP_HINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// What the control after a cut-short line acts on: the line `key`, whose row
 /// is `row` in `view`'s rows on screen.
@@ -1495,6 +1540,9 @@ impl DiffViewer {
             prose_images: prose::EmbeddedImages::default(),
             embedded_requests: HashMap::new(),
             pending_prose_line: None,
+            pending_change_entry: None,
+            file_step_hint: None,
+            file_step_hint_epoch: 0,
             file_path: None,
             source: DiffSource::Worktree,
             display_rows: Arc::new(Vec::new()),
@@ -1925,6 +1973,7 @@ impl DiffViewer {
         self.rows_stale = false;
         self.sync_wrap_list_state();
         self.highlighted_row = clamp_row(self.highlighted_row, self.row_count());
+        self.apply_pending_change_entry(cx);
         cx.notify();
     }
 
@@ -2002,6 +2051,17 @@ impl DiffViewer {
         self.preparation_generation = self.preparation_generation.wrapping_add(1);
         self.error = None;
         self.reload_in_flight = false;
+        self.reset_file_step_hint();
+        // A step into another file is a new selection; a refresh keeps the
+        // cursor as it is and drops any entry that was waiting for a file.
+        let stale_entry = is_refresh
+            || self
+                .pending_change_entry
+                .as_ref()
+                .is_some_and(|entry| entry.path != path || entry.source != source);
+        if stale_entry {
+            self.pending_change_entry = None;
+        }
         // Asked for before the options last changed.
         let asked_under_old_options = std::mem::take(&mut self.reload_pending);
         // Showing a standard diff supersedes any active conflict view. Clearing
@@ -2073,6 +2133,8 @@ impl DiffViewer {
         self.loading = false;
         self.rows_stale = false;
         self.error = None;
+        self.reset_file_step_hint();
+        self.pending_change_entry = None;
         // Nothing is on its way to be shown any more.
         self.reload_pending = false;
         self.reload_in_flight = false;
@@ -2193,11 +2255,20 @@ impl DiffViewer {
         self.generation = self.generation.wrapping_add(1);
         self.begin_loading(cx);
         self.error = None;
+        self.reset_file_step_hint();
+        let path = diff.path.display().to_string();
+        if self
+            .pending_change_entry
+            .as_ref()
+            .is_some_and(|entry| entry.path != path)
+        {
+            self.pending_change_entry = None;
+        }
         // Asked for under the options as they are now.
         self.reload_pending = false;
         self.reload_in_flight = false;
         self.diff = None; // No standard FileDiff when showing 3-way
-        self.file_path = Some(diff.path.display().to_string());
+        self.file_path = Some(path);
         // A conflicted file lives in the working tree; the three-way renderer
         // has no per-hunk staging of its own, but the source must not claim
         // the content is historical.
@@ -2252,6 +2323,7 @@ impl DiffViewer {
                 this.install_three_way_rows(rows);
                 this.loading = false;
                 this.sync_wrap_list_state();
+                this.apply_pending_change_entry(cx);
                 cx.notify();
             })
             .ok();
@@ -2266,6 +2338,14 @@ impl DiffViewer {
         self.preparation_generation = self.preparation_generation.wrapping_add(1);
         self.begin_loading(cx);
         self.error = None;
+        self.reset_file_step_hint();
+        if self
+            .pending_change_entry
+            .as_ref()
+            .is_some_and(|entry| entry.path != path)
+        {
+            self.pending_change_entry = None;
+        }
         // Asked for under the options as they are now.
         self.reload_pending = false;
         self.reload_in_flight = false;
@@ -2309,6 +2389,14 @@ impl DiffViewer {
         self.preparation_generation = self.preparation_generation.wrapping_add(1);
         self.begin_loading(cx);
         self.error = None;
+        self.reset_file_step_hint();
+        if self
+            .pending_change_entry
+            .as_ref()
+            .is_some_and(|entry| entry.path != path || entry.source != source)
+        {
+            self.pending_change_entry = None;
+        }
         // Asked for under the options as they are now.
         self.reload_pending = false;
         self.reload_in_flight = false;
@@ -2348,6 +2436,8 @@ impl DiffViewer {
         self.preparation_generation = self.preparation_generation.wrapping_add(1);
         self.begin_loading(cx);
         self.error = None;
+        self.reset_file_step_hint();
+        self.pending_change_entry = None;
         // Asked for under the options as they are now.
         self.reload_pending = false;
         self.reload_in_flight = false;
@@ -2380,6 +2470,8 @@ impl DiffViewer {
         self.loading = false;
         self.rows_stale = false;
         self.reload_in_flight = false;
+        self.reset_file_step_hint();
+        self.pending_change_entry = None;
         self.error = Some(message.into());
         cx.notify();
     }
@@ -2392,6 +2484,7 @@ impl DiffViewer {
         // The rows selected in the gutter and the characters selected in the
         // code are two selections; starting one ends the other.
         self.text_selection.clear();
+        self.reset_file_step_hint();
         // The keyboard cursor follows the pointer, so arrow keys carry on from
         // the clicked line rather than from wherever the cursor was left.
         self.highlighted_row = Some(row_ix);
@@ -2623,6 +2716,7 @@ impl DiffViewer {
     pub fn select_first_row(&mut self, cx: &mut Context<Self>) {
         if self.row_set() == views::RowSet::Markdown {
             self.highlighted_row = None;
+            self.reset_file_step_hint();
             self.prose_list_state.scroll_to(gpui::ListOffset::default());
             cx.notify();
         } else if self.row_count() > 0 {
@@ -2634,6 +2728,7 @@ impl DiffViewer {
     pub fn select_last_row(&mut self, cx: &mut Context<Self>) {
         if self.row_set() == views::RowSet::Markdown {
             self.highlighted_row = None;
+            self.reset_file_step_hint();
             self.prose_list_state.scroll_to_end();
             cx.notify();
             return;
@@ -2647,6 +2742,7 @@ impl DiffViewer {
     /// Moves the cursor to `row`, scrolling only as far as needed to keep it on
     /// screen.
     fn step_cursor_to(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.reset_file_step_hint();
         self.highlighted_row = Some(row);
         self.scroll_row_into_view(row, ScrollStrategy::Nearest, cx);
         cx.notify();
@@ -2654,6 +2750,7 @@ impl DiffViewer {
 
     /// Moves the cursor to `row`, bringing it to the top of the viewport.
     fn highlight_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.reset_file_step_hint();
         self.highlighted_row = Some(row);
         self.scroll_row_into_view(row, ScrollStrategy::Top, cx);
         cx.notify();
@@ -2678,16 +2775,142 @@ impl DiffViewer {
         }
     }
 
+    /// The first change stop after `row` (or the first in the file when there
+    /// is no cursor), without wrapping.
+    fn next_change_row(&self, row: Option<usize>) -> Option<usize> {
+        let start = row.map(|row| row + 1).unwrap_or(0);
+        (start..self.row_count()).find(|&i| self.is_hunk_header(i))
+    }
+
+    /// The last change stop before `row` (or the last in the file when there
+    /// is no cursor), without wrapping.
+    fn prev_change_row(&self, row: Option<usize>) -> Option<usize> {
+        let end = row.unwrap_or(self.row_count()).min(self.row_count());
+        (0..end).rev().find(|&i| self.is_hunk_header(i))
+    }
+
+    /// The first change stop in the file on screen, if it has one.
+    fn first_change_row(&self) -> Option<usize> {
+        (0..self.row_count()).find(|&i| self.is_hunk_header(i))
+    }
+
+    /// The last change stop in the file on screen, if it has one.
+    fn last_change_row(&self) -> Option<usize> {
+        (0..self.row_count())
+            .rev()
+            .find(|&i| self.is_hunk_header(i))
+    }
+
+    /// Drops the armed file-step hint without notifying.
+    fn reset_file_step_hint(&mut self) {
+        if self.file_step_hint.take().is_some() {
+            self.file_step_hint_epoch = self.file_step_hint_epoch.wrapping_add(1);
+        }
+    }
+
+    /// Shows the hint that pressing the same change-step control again opens
+    /// another file, and clears it after [`FILE_STEP_HINT_TIMEOUT`].
+    fn arm_file_step_hint(&mut self, direction: FileStepDirection, cx: &mut Context<Self>) {
+        self.reset_file_step_hint();
+        self.file_step_hint = Some(direction);
+        self.file_step_hint_epoch = self.file_step_hint_epoch.wrapping_add(1);
+        let epoch = self.file_step_hint_epoch;
+        cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
+            cx.background_executor().timer(FILE_STEP_HINT_TIMEOUT).await;
+            this.update(cx, |this, cx| {
+                if this.file_step_hint_epoch == epoch && this.file_step_hint.is_some() {
+                    this.file_step_hint = None;
+                    this.file_step_hint_epoch = this.file_step_hint_epoch.wrapping_add(1);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Marks the file at `path` from `source` that the upcoming diff opens as
+    /// reached by stepping to the next/previous file: its cursor starts on
+    /// the first (`Next`) or last (`Previous`) change once its rows are ready.
+    pub fn set_pending_change_entry(
+        &mut self,
+        direction: FileStepDirection,
+        path: String,
+        source: &DiffSource,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_change_entry = Some(PendingChangeEntry {
+            direction,
+            path,
+            source: source.clone(),
+        });
+        cx.notify();
+    }
+
+    /// Puts the cursor on the change a stepped-to file was entered at, once
+    /// its rows are ready. Consumes the pending entry either way.
+    pub(crate) fn apply_pending_change_entry(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.pending_change_entry.take() else {
+            return;
+        };
+        let row = match entry.direction {
+            FileStepDirection::Next => self.first_change_row(),
+            FileStepDirection::Previous => self.last_change_row(),
+        };
+        if let Some(row) = row {
+            self.highlight_row(row, cx);
+        }
+    }
+
+    /// Handles a next/previous-change request.
+    ///
+    /// Moves to the next change in the file, or wraps inside it when no
+    /// adjacent file can be stepped to. With another file available
+    /// (`has_adjacent_file`), the first press at the edge of the file's
+    /// changes arms the hint and the next press asks the caller to open that
+    /// file instead of wrapping.
+    pub fn step_change(
+        &mut self,
+        direction: FileStepDirection,
+        has_adjacent_file: bool,
+        cx: &mut Context<Self>,
+    ) -> ChangeStepOutcome {
+        let next = match direction {
+            FileStepDirection::Next => self.next_change_row(self.highlighted_row),
+            FileStepDirection::Previous => self.prev_change_row(self.highlighted_row),
+        };
+        if let Some(row) = next {
+            self.highlight_row(row, cx);
+            return ChangeStepOutcome::Moved;
+        }
+        if has_adjacent_file {
+            if self.file_step_hint == Some(direction) {
+                self.reset_file_step_hint();
+                cx.notify();
+                return ChangeStepOutcome::StepToFile;
+            }
+            self.arm_file_step_hint(direction, cx);
+            return ChangeStepOutcome::Armed;
+        }
+        // No adjacent file: keep wrapping around this file's changes.
+        let wrapped = match direction {
+            FileStepDirection::Next => self.next_change_row(None),
+            FileStepDirection::Previous => self.prev_change_row(None),
+        };
+        if let Some(row) = wrapped {
+            self.highlight_row(row, cx);
+        } else {
+            self.reset_file_step_hint();
+        }
+        ChangeStepOutcome::Moved
+    }
+
     /// Moves the cursor to the next hunk header, wrapping at the end.
     pub fn select_next_hunk(&mut self, cx: &mut Context<Self>) {
-        let row_count = self.row_count();
-        if row_count == 0 {
-            return;
-        }
-        let start = self.highlighted_row.map(|r| r + 1).unwrap_or(0);
-        let next = (start..row_count)
-            .find(|&i| self.is_hunk_header(i))
-            .or_else(|| (0..start).find(|&i| self.is_hunk_header(i)));
+        let next = self
+            .next_change_row(self.highlighted_row)
+            .or_else(|| self.next_change_row(None));
         if let Some(pos) = next {
             self.highlight_row(pos, cx);
         }
@@ -2695,15 +2918,9 @@ impl DiffViewer {
 
     /// Moves the cursor to the previous hunk header, wrapping at the start.
     pub fn select_prev_hunk(&mut self, cx: &mut Context<Self>) {
-        let row_count = self.row_count();
-        if row_count == 0 {
-            return;
-        }
-        let end = self.highlighted_row.unwrap_or(row_count);
-        let prev = (0..end)
-            .rev()
-            .find(|&i| self.is_hunk_header(i))
-            .or_else(|| (end..row_count).rev().find(|&i| self.is_hunk_header(i)));
+        let prev = self
+            .prev_change_row(self.highlighted_row)
+            .or_else(|| self.prev_change_row(None));
         if let Some(pos) = prev {
             self.highlight_row(pos, cx);
         }
@@ -5493,29 +5710,32 @@ impl DiffViewer {
                     )
             });
         }
-
         // In a narrow pane the controls wrap onto a second line under the
         // title rather than running out of the pane or squeezing the title to
         // nothing.
-        Some(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .w_full()
-                .min_h(rems_from_px(HEADER_HEIGHT))
-                .flex_shrink_0()
-                .pl_2()
-                .pr_1()
-                .gap_x_2()
-                .bg(toolbar_bg)
-                .border_b_1()
-                .border_color(border_variant)
-                .child(title)
-                .child(controls)
-                .into_any_element(),
-        )
+        let row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .w_full()
+            .min_h(rems_from_px(HEADER_HEIGHT))
+            .flex_shrink_0()
+            .pl_2()
+            .pr_1()
+            .gap_x_2()
+            .bg(toolbar_bg)
+            .border_b_1()
+            .border_color(border_variant)
+            .child(title)
+            .child(controls);
+        // The hint sits on its own line under the header, so it never squeezes
+        // the header's controls or wraps them.
+        let mut header = div().v_flex().w_full().flex_shrink_0().child(row);
+        if let Some(hint) = self.render_file_step_hint(cx) {
+            header = header.child(hint);
+        }
+        Some(header.into_any_element())
     }
 
     /// Where the cursor is among the changes — `position` — between the
@@ -5534,8 +5754,10 @@ impl DiffViewer {
                         t!("diff.change.previous"),
                         "[",
                     ))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.select_prev_hunk(cx);
+                    .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
+                        cx.emit(DiffViewerEvent::ChangeStepRequested(
+                            FileStepDirection::Previous,
+                        ));
                     })),
             )
             .child(
@@ -5551,11 +5773,45 @@ impl DiffViewer {
                         t!("diff.change.next"),
                         "]",
                     ))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.select_next_hunk(cx);
+                    .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
+                        cx.emit(DiffViewerEvent::ChangeStepRequested(
+                            FileStepDirection::Next,
+                        ));
                     })),
             )
             .into_any_element()
+    }
+
+    /// The hint that pressing the same change-step control again opens the
+    /// adjacent file, drawn as a full-width strip under the header while armed.
+    fn render_file_step_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let direction = self.file_step_hint?;
+        let status = cx.status();
+        let border_variant = cx.colors().border_variant;
+        let text = match direction {
+            FileStepDirection::Next => t!("diff.change.next_file_hint"),
+            FileStepDirection::Previous => t!("diff.change.previous_file_hint"),
+        };
+        Some(
+            div()
+                .id("diff-change-file-hint")
+                .h_flex()
+                .w_full()
+                .flex_shrink_0()
+                .gap_1p5()
+                .px_2()
+                .py_1()
+                .bg(status.info_background)
+                .border_b_1()
+                .border_color(border_variant)
+                .child(
+                    Icon::new(IconName::Info)
+                        .size(IconSize::XSmall)
+                        .color(Color::Info),
+                )
+                .child(Label::new(text).size(LabelSize::XSmall).color(Color::Info))
+                .into_any_element(),
+        )
     }
 
     /// Where the cursor is among the stops of the next/previous-hunk keys:

@@ -8,8 +8,10 @@ use crate::ref_picker::{
     local_branch_for, PickedRef, RefKind, RefPicker, RefPickerEvent, RefPickerMode, RefSource,
 };
 use crate::{CommandId, CommitPanelEvent, ConfirmAction, ToastKind};
-use rgitui_diff::{CopyKind, SelectionStep};
-use rgitui_git::{GitProject, PullLocalChanges, PushTargetState};
+use rgitui_diff::{
+    ChangeStepOutcome, CopyKind, DiffSource, DiffViewer, FileStepDirection, SelectionStep,
+};
+use rgitui_git::{FileChangeKind, GitProject, PullLocalChanges, PushTargetState};
 use rgitui_graph::GraphViewEvent;
 
 use super::{
@@ -21,6 +23,20 @@ use super::{
 const DETAIL_PANEL_STEP: f32 = 20.0;
 /// Pixels the diff viewer grows or shrinks by per keystroke.
 const DIFF_VIEWER_STEP: f32 = 30.0;
+
+/// The file a next/previous-change step opens once it is past the current
+/// file's last/first change.
+enum AdjacentFile {
+    DetailPanel {
+        index: usize,
+        path: String,
+    },
+    Sidebar {
+        path: String,
+        staged: bool,
+        kind: FileChangeKind,
+    },
+}
 
 impl Workspace {
     /// Entry point for keyboard-invoked commands.
@@ -225,13 +241,22 @@ impl Workspace {
             cx.propagate();
             return;
         };
+        match cmd {
+            CommandId::NextHunk => {
+                self.step_change(&diff, FileStepDirection::Next, cx);
+                return;
+            }
+            CommandId::PrevHunk => {
+                self.step_change(&diff, FileStepDirection::Previous, cx);
+                return;
+            }
+            _ => {}
+        }
         diff.update(cx, |diff, cx| match cmd {
             CommandId::DiffSelectNext => diff.select_next_row(cx),
             CommandId::DiffSelectPrev => diff.select_prev_row(cx),
             CommandId::DiffSelectFirst => diff.select_first_row(cx),
             CommandId::DiffSelectLast => diff.select_last_row(cx),
-            CommandId::NextHunk => diff.select_next_hunk(cx),
-            CommandId::PrevHunk => diff.select_prev_hunk(cx),
             CommandId::ToggleDiffDisplayMode => diff.toggle_display_mode(cx),
             CommandId::DiffToggleFileView => diff.toggle_file_view(cx),
             CommandId::DiffTogglePreview => diff.toggle_rendered(cx),
@@ -292,6 +317,92 @@ impl Workspace {
             CommandId::ConflictOpenEditor => diff.open_conflict_in_editor(cx),
             _ => cx.propagate(),
         });
+    }
+
+    /// The file next to the one on screen in `direction`, in the file list
+    /// that drives `viewer`: the detail panel's commit, stash or review list,
+    /// or the sidebar's working-tree changes.
+    fn adjacent_file(
+        &self,
+        viewer: &Entity<DiffViewer>,
+        direction: FileStepDirection,
+        cx: &Context<Self>,
+    ) -> Option<AdjacentFile> {
+        let tab = self.tabs.iter().find(|tab| tab.diff_viewer == *viewer)?;
+        let viewer = viewer.read(cx);
+        let current_path = viewer.file_path()?.to_string();
+        let source = viewer.source();
+        let forward = direction == FileStepDirection::Next;
+        if let Some((index, path)) =
+            tab.detail_panel
+                .read(cx)
+                .adjacent_file(source, &current_path, forward)
+        {
+            return Some(AdjacentFile::DetailPanel { index, path });
+        }
+        if matches!(source, DiffSource::Worktree | DiffSource::Index) {
+            let staged = *source == DiffSource::Index;
+            if let Some((path, staged, kind)) =
+                tab.sidebar
+                    .read(cx)
+                    .adjacent_file(&current_path, staged, forward)
+            {
+                return Some(AdjacentFile::Sidebar { path, staged, kind });
+            }
+        }
+        None
+    }
+
+    /// Handles a next/previous-change request, shared by the keybinding and
+    /// the diff header's stepper buttons.
+    ///
+    /// Moves the cursor inside the file as before. At the edge of a file that
+    /// belongs to a multi-file list, the first press shows the hint that the
+    /// next press opens the neighbouring file; the second press opens it with
+    /// its cursor on the first (or last) change.
+    pub(super) fn step_change(
+        &mut self,
+        viewer: &Entity<DiffViewer>,
+        direction: FileStepDirection,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.adjacent_file(viewer, direction, cx);
+        let outcome = viewer.update(cx, |viewer, cx| {
+            viewer.step_change(direction, target.is_some(), cx)
+        });
+        if outcome != ChangeStepOutcome::StepToFile {
+            return;
+        }
+        let Some(target) = target else {
+            return;
+        };
+        let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.diff_viewer == *viewer)
+            .cloned()
+        else {
+            return;
+        };
+        match target {
+            AdjacentFile::DetailPanel { index, path } => {
+                let source = tab.diff_viewer.read(cx).source().clone();
+                viewer.update(cx, |viewer, cx| {
+                    viewer.set_pending_change_entry(direction, path, &source, cx);
+                });
+                tab.detail_panel
+                    .update(cx, |panel, cx| panel.select_file_at(index, cx));
+            }
+            AdjacentFile::Sidebar { path, staged, kind } => {
+                let source = DiffSource::working_tree(staged);
+                viewer.update(cx, |viewer, cx| {
+                    viewer.set_pending_change_entry(direction, path.clone(), &source, cx);
+                });
+                tab.sidebar.update(cx, |sidebar, cx| {
+                    sidebar.select_adjacent_file(path, staged, kind, cx);
+                });
+            }
+        }
     }
 
     /// Toggles the commit graph's search field, focusing it when it opens.

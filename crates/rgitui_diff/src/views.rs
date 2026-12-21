@@ -270,6 +270,8 @@ impl DiffViewer {
         self.pending_scroll_top = None;
         self.pending_file_anchor = None;
         self.pending_prose_line = None;
+        self.pending_change_entry = None;
+        self.reset_file_step_hint();
         // The list now on screen may have been left at another row count: the
         // diff's is not resized while the whole file is up, and the rendered
         // one serves three layouts with different rows.
@@ -378,6 +380,7 @@ impl DiffViewer {
         self.selected_lines = None;
         self.selection_anchor = None;
         self.highlighted_row = None;
+        self.pending_change_entry = None;
         self.pending_file_anchor = Some(ViewAnchor {
             line: line.max(1),
             cursor: true,
@@ -676,6 +679,7 @@ impl DiffViewer {
                 self.highlighted_row = crate::clamp_row(self.highlighted_row, self.file.rows.len());
                 self.selected_lines = None;
                 self.selection_anchor = None;
+                self.apply_pending_change_entry(cx);
             }
             self.apply_pending_file_anchor(cx);
         }

@@ -3423,6 +3423,10 @@ pub(super) fn subscribe_diff_viewer(
 
     cx.subscribe(diff_viewer, {
         move |this, _dv, event: &DiffViewerEvent, cx| {
+            if let DiffViewerEvent::ChangeStepRequested(direction) = event {
+                this.step_change(&diff_viewer_ref, *direction, cx);
+                return;
+            }
             if let DiffViewerEvent::NothingToActOn(reason) = event {
                 let message = match reason {
                     rgitui_diff::NothingToActOn::NoCursor => {
@@ -3557,7 +3561,8 @@ pub(super) fn subscribe_diff_viewer(
                     | DiffViewerEvent::NothingToActOn(_)
                     | DiffViewerEvent::ContentRequested(_)
                     | DiffViewerEvent::ReloadRequested { .. }
-                    | DiffViewerEvent::ShowSelectionHistory { .. } => None,
+                    | DiffViewerEvent::ShowSelectionHistory { .. }
+                    | DiffViewerEvent::ChangeStepRequested(_) => None,
                 };
                 if let Some(requested) = requested {
                     let rejection = diff_viewer_ref
@@ -3741,7 +3746,8 @@ pub(super) fn subscribe_diff_viewer(
                     | DiffViewerEvent::NothingToActOn(_)
                     | DiffViewerEvent::ContentRequested(_)
                     | DiffViewerEvent::ReloadRequested { .. }
-                    | DiffViewerEvent::ShowSelectionHistory { .. } => {}
+                    | DiffViewerEvent::ShowSelectionHistory { .. }
+                    | DiffViewerEvent::ChangeStepRequested(_) => {}
                 }
             }
         }

@@ -834,8 +834,80 @@ impl DetailPanel {
             return;
         }
         self.selected_file_index = index;
+        if let Some(row) = index.and_then(|index| self.display_row_of_file(index)) {
+            self.file_scroll
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        }
         self.emit_file_selected(cx);
         cx.notify();
+    }
+
+    /// Selects the file at `index` in the changed-files list, as if its row
+    /// was clicked: the diff viewer opens it.
+    pub(crate) fn select_file_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.select_file(Some(index), cx);
+    }
+
+    /// The file to step to from `current_path` in the order the list is shown
+    /// (search results when filtering), when the panel lists `source`.
+    pub(crate) fn adjacent_file(
+        &self,
+        source: &DiffSource,
+        current_path: &str,
+        forward: bool,
+    ) -> Option<(usize, String)> {
+        if self.diff_source.as_ref() != Some(source) {
+            return None;
+        }
+        let diff = self.commit_diff.as_ref()?;
+        let path_of = |index: usize| {
+            diff.files
+                .get(index)
+                .map(|file| file.path.to_string_lossy().into_owned())
+        };
+        let order: Vec<usize> = match self.filtered_files() {
+            FilteredFiles::All { count } => (0..count).collect(),
+            FilteredFiles::Matched(indices) => indices,
+        };
+        let pos = order
+            .iter()
+            .position(|&index| path_of(index).as_deref() == Some(current_path))?;
+        let target = if forward {
+            order.get(pos + 1)?
+        } else {
+            order.get(pos.checked_sub(1)?)?
+        };
+        let path = path_of(*target)?;
+        Some((*target, path))
+    }
+
+    /// The row in the list currently displayed that shows `file_index`, if it
+    /// is visible (its directory is expanded and the filter matches it).
+    fn display_row_of_file(&self, file_index: usize) -> Option<usize> {
+        match self.file_view_mode {
+            FileViewMode::Flat => match self.filtered_files() {
+                FilteredFiles::All { .. } => Some(file_index),
+                FilteredFiles::Matched(indices) => {
+                    indices.iter().position(|&index| index == file_index)
+                }
+            },
+            FileViewMode::Tree => {
+                let cached = self.cached_file_tree.as_ref()?;
+                let file_at = |row_index: usize| match &cached.tree_rows[row_index].kind {
+                    CachedTreeRowKind::File(file) => Some(file.file_index),
+                    CachedTreeRowKind::Dir { .. } => None,
+                };
+                let rows: Vec<usize> = match self.filtered_files() {
+                    FilteredFiles::Matched(indices) => {
+                        let matches: HashSet<usize> = indices.into_iter().collect();
+                        searched_tree_row_indices(&cached.tree_rows, &matches)
+                    }
+                    FilteredFiles::All { .. } => self.visible_tree_rows.as_ref().clone(),
+                };
+                rows.into_iter()
+                    .position(|row_index| file_at(row_index) == Some(file_index))
+            }
+        }
     }
 
     /// Closes the changed-files filter and clears its query.
@@ -2562,6 +2634,81 @@ mod tests {
             rgitui_settings::init_test(cx);
             DetailPanel::new(cx)
         })
+    }
+
+    fn file_diff(path: &str) -> FileDiff {
+        FileDiff {
+            path: std::path::PathBuf::from(path),
+            old_path: None,
+            hunks: Vec::new(),
+            additions: 1,
+            deletions: 1,
+            kind: FileChangeKind::Modified,
+            against_first_parent: false,
+        }
+    }
+
+    fn files_diff(paths: &[&str]) -> CommitDiff {
+        CommitDiff {
+            files: paths.iter().map(|path| Arc::new(file_diff(path))).collect(),
+            total_additions: paths.len(),
+            total_deletions: paths.len(),
+        }
+    }
+
+    #[test]
+    fn stepping_files_follows_the_displayed_order_and_stops_at_the_ends() {
+        let mut view = open_panel();
+        let shown = commit(30, "three files");
+        let source = DiffSource::Commit(shown.oid.to_string());
+        view.update(|panel, _, cx| {
+            panel.set_commit(shown.clone(), files_diff(&["a.rs", "b.rs", "c.rs"]), cx)
+        });
+        view.read(|panel, _| {
+            assert_eq!(
+                panel.adjacent_file(&source, "a.rs", true),
+                Some((1, "b.rs".to_string()))
+            );
+            assert_eq!(
+                panel.adjacent_file(&source, "b.rs", false),
+                Some((0, "a.rs".to_string()))
+            );
+            assert_eq!(panel.adjacent_file(&source, "c.rs", true), None);
+            assert_eq!(panel.adjacent_file(&source, "a.rs", false), None);
+            // A viewer showing another source is not stepping through this list.
+            assert_eq!(
+                panel.adjacent_file(&DiffSource::Worktree, "a.rs", true),
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn stepping_files_follows_the_search_results_when_filtering() {
+        let mut view = open_panel();
+        let shown = commit(31, "alpha only");
+        let source = DiffSource::Commit(shown.oid.to_string());
+        view.update(|panel, _, cx| {
+            panel.set_commit(shown.clone(), files_diff(&["alpha.rs", "beta.rs"]), cx);
+            panel.file_search_query = Some("alpha".to_string());
+        });
+        view.read(|panel, _| {
+            assert_eq!(panel.adjacent_file(&source, "alpha.rs", true), None);
+            assert_eq!(panel.adjacent_file(&source, "beta.rs", true), None);
+        });
+    }
+
+    #[test]
+    fn selecting_a_file_for_a_step_emits_it_and_records_the_selection() {
+        let mut view = open_panel();
+        let shown = commit(32, "select");
+        view.update(|panel, _, cx| {
+            panel.set_commit(shown.clone(), files_diff(&["a.rs", "b.rs"]), cx);
+            panel.select_file_at(1, cx);
+        });
+        view.read(|panel, _| {
+            assert_eq!(panel.selected_file_index, Some(1));
+        });
     }
 
     /// The panel used to keep the previous commit up until the new one's diff

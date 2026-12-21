@@ -1630,6 +1630,77 @@ impl Sidebar {
             .collect()
     }
 
+    /// The changed files in the order the sidebar shows them: staged rows
+    /// first, then unstaged, skipping collapsed directories and hidden kinds.
+    fn shown_change_files(&self) -> impl Iterator<Item = (String, bool, FileChangeKind)> + '_ {
+        let staged = self.flattened_staged.iter().filter_map(|item| match item {
+            FlatFileItem::File { file_idx, .. } => self
+                .staged
+                .get(*file_idx)
+                .map(|file| (file.path.display().to_string(), true, file.kind)),
+            FlatFileItem::Dir { .. } => None,
+        });
+        let unstaged = self
+            .flattened_unstaged
+            .iter()
+            .filter_map(|item| match item {
+                FlatFileItem::File { file_idx, .. } => self
+                    .unstaged
+                    .get(*file_idx)
+                    .map(|file| (file.path.display().to_string(), false, file.kind)),
+                FlatFileItem::Dir { .. } => None,
+            });
+        staged.chain(unstaged)
+    }
+
+    /// The file to step to from the file at `(path, staged)` in the order the
+    /// sidebar shows changed files.
+    pub(crate) fn adjacent_file(
+        &self,
+        path: &str,
+        staged: bool,
+        forward: bool,
+    ) -> Option<(String, bool, FileChangeKind)> {
+        let rows: Vec<_> = self.shown_change_files().collect();
+        let pos = rows
+            .iter()
+            .position(|(row_path, row_staged, _)| *row_staged == staged && row_path == path)?;
+        let target = if forward {
+            rows.get(pos + 1)?
+        } else {
+            rows.get(pos.checked_sub(1)?)?
+        };
+        Some(target.clone())
+    }
+
+    /// Selects the file `adjacent_file` returned, moving the sidebar cursor to
+    /// its row and emitting the event that opens its diff.
+    pub(crate) fn select_adjacent_file(
+        &mut self,
+        path: String,
+        staged: bool,
+        kind: FileChangeKind,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_file = Some((path.clone(), staged));
+        if let Some(index) = self.cached_nav_items.iter().position(|item| match item {
+            SidebarItem::StagedFile(i) if staged => self
+                .staged
+                .get(*i)
+                .is_some_and(|file| file.path == std::path::Path::new(&path)),
+            SidebarItem::UnstagedFile(i) if !staged => self
+                .unstaged
+                .get(*i)
+                .is_some_and(|file| file.path == std::path::Path::new(&path)),
+            _ => false,
+        }) {
+            self.set_cursor(index);
+            self.scroll_keyboard_row_into_view();
+        }
+        cx.emit(Self::file_selection_event(path, staged, kind));
+        cx.notify();
+    }
+
     /// Rebuild the cached staged/unstaged file trees from the current file
     /// lists (honoring the active per-section kind filters) and re-derive their
     /// flattened representations. Call when the underlying file data or a kind
@@ -6623,9 +6694,61 @@ mod popover_view_tests {
                 .map(|tag| tag.name.clone())
                 .collect()
         });
-        assert_eq!(
-            names,
-            ["v1.4.1", "v1.4.2", "v1.4.9", "v1.4.10", "V1.5.0"]
-        );
+        assert_eq!(names, ["v1.4.1", "v1.4.2", "v1.4.9", "v1.4.10", "V1.5.0"]);
+    }
+
+    #[test]
+    fn stepping_files_follows_the_sidebar_order_across_staged_and_unstaged() {
+        let mut host = ViewTest::open(Host::new);
+        host.update(|host, _, cx| {
+            host.sidebar.update(cx, |sidebar, cx| {
+                sidebar.update_status(
+                    vec![status("s1.rs"), status("s2.rs")],
+                    vec![status("u1.rs"), status("u2.rs")],
+                    cx,
+                );
+            });
+        });
+        host.read(|host, cx| {
+            let sidebar = host.sidebar.read(cx);
+            let step = |path: &str, staged: bool, forward: bool| {
+                sidebar
+                    .adjacent_file(path, staged, forward)
+                    .map(|(path, staged, _)| (path, staged))
+            };
+            assert_eq!(step("s1.rs", true, true), Some(("s2.rs".to_string(), true)));
+            assert_eq!(
+                step("s2.rs", true, true),
+                Some(("u1.rs".to_string(), false))
+            );
+            assert_eq!(
+                step("u2.rs", false, false),
+                Some(("u1.rs".to_string(), false))
+            );
+            assert_eq!(
+                step("u1.rs", false, false),
+                Some(("s2.rs".to_string(), true))
+            );
+            assert_eq!(step("s1.rs", true, false), None);
+            assert_eq!(step("u2.rs", false, true), None);
+            assert_eq!(step("missing.rs", false, true), None);
+        });
+
+        host.update(|host, _, cx| {
+            host.sidebar.update(cx, |sidebar, cx| {
+                sidebar.select_adjacent_file(
+                    "u1.rs".to_string(),
+                    false,
+                    FileChangeKind::Modified,
+                    cx,
+                );
+            });
+        });
+        host.read(|host, cx| {
+            assert_eq!(
+                host.sidebar.read(cx).selected_file,
+                Some(("u1.rs".to_string(), false))
+            );
+        });
     }
 }
