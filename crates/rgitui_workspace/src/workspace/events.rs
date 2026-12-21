@@ -1967,6 +1967,20 @@ pub(super) fn subscribe_sidebar(
                         .detach();
                 });
             }
+            SidebarEvent::StashFile { path, untracked } => {
+                let path = path.clone();
+                let untracked = *untracked;
+                let Some(tab) = this.tabs.get(this.active_tab) else {
+                    return;
+                };
+                let project = tab.project.clone();
+                let worktree_path = this.effective_worktree_path(cx);
+                project.update(cx, |project, cx| {
+                    project
+                        .stash_save_paths_at(vec![path], None, untracked, &worktree_path, cx)
+                        .detach();
+                });
+            }
             SidebarEvent::FileDelete(path) => {
                 let relative = PathBuf::from(path);
                 let Some(tab) = this.tabs.get(this.active_tab) else {

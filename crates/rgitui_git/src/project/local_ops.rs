@@ -235,6 +235,68 @@ fn stash_save_in(
     Ok(())
 }
 
+/// Number of stash entries in `repo`, used to tell a no-op pathspec stash from
+/// a real one when git exits successfully without printing anything.
+fn stash_entry_count(repo: &mut Repository) -> usize {
+    let mut count = 0;
+    let _ = repo.stash_foreach(|_, _, _| {
+        count += 1;
+        true
+    });
+    count
+}
+
+/// Stash only the changes of `paths` in `worktree_path`, through git's own
+/// pathspec-aware `stash push`. Untracked paths are taken only with
+/// `include_untracked`.
+fn stash_save_paths_in(
+    worktree_path: &Path,
+    paths: &[String],
+    message: Option<&str>,
+    include_untracked: bool,
+) -> Result<()> {
+    if paths.is_empty() {
+        return Err(error(msg!("git.stash_file.nothing_selected")));
+    }
+    for path in paths {
+        ensure_repo_relative_path(Path::new(path))?;
+    }
+    let mut repo = Repository::open(worktree_path)?;
+    {
+        let index = repo.index()?;
+        for path in paths {
+            if index.conflict_get(Path::new(path)).is_ok() {
+                return Err(error(msg!("git.stash_file.conflicted", path = path)));
+            }
+        }
+    }
+    let before = stash_entry_count(&mut repo);
+    drop(repo);
+
+    let mut args: Vec<&str> = vec!["stash", "push"];
+    if include_untracked {
+        args.push("--include-untracked");
+    }
+    if let Some(message) = message.filter(|message| !message.is_empty()) {
+        args.push("-m");
+        args.push(message);
+    }
+    let output = super::git_cli::run_git_paths(worktree_path, &args, paths)?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        anyhow::bail!("git stash push failed: {}", stderr.trim());
+    }
+    if stdout.contains("No local changes to save") || stderr.contains("No local changes to save") {
+        return Err(error(msg!("git.stash_file.nothing")));
+    }
+    let mut repo = Repository::open(worktree_path)?;
+    if stash_entry_count(&mut repo) <= before {
+        return Err(error(msg!("git.stash_file.nothing")));
+    }
+    Ok(())
+}
+
 /// Run `git` with `args` in `repo_path`, failing with what git said when it
 /// does.
 fn run_git(repo_path: &Path, args: &[&str]) -> Result<std::process::Output> {
@@ -1979,6 +2041,77 @@ impl GitProject {
                             // With the error itself, so a missing identity
                             // reaches the workspace typed, as it does for a
                             // commit, and offers a way to set one.
+                            this.fail_op_with_error(
+                                operation_id,
+                                GitOperationKind::Stash,
+                                msg!("git.stash_save.failed"),
+                                &e,
+                                (None, branch_name.clone(), false),
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                    Ok(())
+                })
+            })?
+        })
+    }
+
+    /// Stash only the changes of `paths` in the given worktree, keeping the
+    /// rest of the working tree and index as they are.
+    pub fn stash_save_paths_at(
+        &mut self,
+        paths: Vec<String>,
+        message: Option<String>,
+        include_untracked: bool,
+        worktree_path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        log::info!(
+            "stash_save_paths: paths={} worktree={}",
+            paths.len(),
+            worktree_path.display()
+        );
+        let worktree_path = worktree_path.to_path_buf();
+        let refresh = self.operation_refresh(&worktree_path);
+        let branch_name = self.head_branch.clone();
+        let operation_id = self.begin_operation(
+            GitOperationKind::Stash,
+            msg!("git.stash_save.running"),
+            None,
+            branch_name.clone(),
+            cx,
+        );
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result: anyhow::Result<RefreshData> = cx
+                .background_executor()
+                .spawn(async move {
+                    stash_save_paths_in(
+                        &worktree_path,
+                        &paths,
+                        message.as_deref(),
+                        include_untracked,
+                    )?;
+                    refresh.gather()
+                })
+                .await;
+
+            cx.update(|cx| {
+                this.update(cx, |this, cx| {
+                    match result {
+                        Ok(data) => {
+                            this.apply_operation_refresh(data, cx);
+                            this.complete_op(
+                                operation_id,
+                                GitOperationKind::Stash,
+                                msg!("git.stash_save.done"),
+                                (None, None, branch_name.clone()),
+                                cx,
+                            );
+                            cx.emit(GitProjectEvent::StatusChanged);
+                        }
+                        Err(e) => {
                             this.fail_op_with_error(
                                 operation_id,
                                 GitOperationKind::Stash,
@@ -8300,6 +8433,142 @@ mod tests {
         assert!(messages[0].ends_with("WIP"), "{}", messages[0]);
     }
 
+    fn stash_count(path: &std::path::Path) -> usize {
+        let mut repo = git2::Repository::open(path).unwrap();
+        let mut count = 0;
+        repo.stash_foreach(|_, _, _| {
+            count += 1;
+            true
+        })
+        .unwrap();
+        count
+    }
+
+    #[test]
+    fn stash_save_paths_only_stashes_the_named_file() {
+        let fixture = TempRepo::init();
+        fixture.commit_file("a.txt", "base a\n", "base a");
+        fixture.commit_file("b.txt", "base b\n", "base b");
+        fixture.write_file("a.txt", "changed a\n");
+        fixture.write_file("b.txt", "changed b\n");
+
+        super::stash_save_paths_in(
+            fixture.path(),
+            &["a.txt".to_string()],
+            Some("only a"),
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(stash_count(fixture.path()), 1);
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("a.txt")).unwrap(),
+            "base a\n"
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("b.txt")).unwrap(),
+            "changed b\n"
+        );
+
+        assert!(run_git(fixture.path(), &["stash", "pop"]).status.success());
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("a.txt")).unwrap(),
+            "changed a\n"
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("b.txt")).unwrap(),
+            "changed b\n"
+        );
+        assert_eq!(stash_count(fixture.path()), 0);
+    }
+
+    #[test]
+    fn stash_save_paths_takes_an_untracked_file_when_asked() {
+        let fixture = TempRepo::init();
+        fixture.commit_file("tracked.txt", "base\n", "base");
+        fixture.write_file("new.txt", "untracked\n");
+
+        super::stash_save_paths_in(fixture.path(), &["new.txt".to_string()], None, true).unwrap();
+
+        assert_eq!(stash_count(fixture.path()), 1);
+        assert!(!fixture.path().join("new.txt").exists());
+        assert!(run_git(fixture.path(), &["stash", "pop"]).status.success());
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("new.txt")).unwrap(),
+            "untracked\n"
+        );
+    }
+
+    #[test]
+    fn stash_save_paths_stashes_a_tracked_deletion() {
+        let fixture = TempRepo::init();
+        fixture.commit_file("gone.txt", "bye\n", "base");
+        fs::remove_file(fixture.path().join("gone.txt")).unwrap();
+
+        super::stash_save_paths_in(fixture.path(), &["gone.txt".to_string()], None, false).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("gone.txt")).unwrap(),
+            "bye\n"
+        );
+        assert!(run_git(fixture.path(), &["stash", "pop"]).status.success());
+        assert!(!fixture.path().join("gone.txt").exists());
+    }
+
+    #[test]
+    fn stash_save_paths_keeps_other_staged_files_in_the_index() {
+        let fixture = TempRepo::init();
+        fixture.commit_file("a.txt", "base a\n", "base a");
+        fixture.commit_file("b.txt", "base b\n", "base b");
+        fixture.write_file("a.txt", "changed a\n");
+        fixture.stage("a.txt");
+        fixture.write_file("b.txt", "changed b\n");
+        fixture.stage("b.txt");
+
+        super::stash_save_paths_in(fixture.path(), &["a.txt".to_string()], None, false).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("a.txt")).unwrap(),
+            "base a\n"
+        );
+        let repo = git2::Repository::open(fixture.path()).unwrap();
+        let index = repo.index().unwrap();
+        let entry = index
+            .get_path(std::path::Path::new("b.txt"), 0)
+            .expect("b.txt stays staged");
+        assert_eq!(repo.find_blob(entry.id).unwrap().content(), b"changed b\n");
+        assert!(run_git(fixture.path(), &["stash", "pop"]).status.success());
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("a.txt")).unwrap(),
+            "changed a\n"
+        );
+    }
+
+    #[test]
+    fn stash_save_paths_reports_no_local_changes() {
+        let fixture = TempRepo::init();
+        fixture.commit_file("a.txt", "base\n", "base");
+
+        let error = super::stash_save_paths_in(fixture.path(), &["a.txt".to_string()], None, false)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .to_lowercase()
+                .contains("no local changes"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn stash_save_paths_refuses_a_conflicted_file() {
+        let fixture = make_repo_with_conflicting_merge();
+        let error =
+            super::stash_save_paths_in(fixture.path(), &["file.txt".to_string()], None, false)
+                .unwrap_err();
+        assert!(!error.to_string().is_empty());
+    }
+
     #[test]
     #[ignore = "git2's stash_apply requires clean index+working-tree AND checks index state match; the stash index differs from post-reset index causing 'uncommitted changes' error. Test git2 semantics, not application behavior."]
     fn stash_apply_keeps_stash() {
@@ -9994,6 +10263,27 @@ mod sparse_checkout_tests {
         super::stash_restore_with_cli(repo.path(), "pop", 0).unwrap();
         assert!(!repo.path().join("drop/b.txt").exists());
         assert_eq!(porcelain(repo.path()), " M keep/a.txt\n");
+        assert_eq!(
+            fs::read_to_string(repo.path().join("keep/a.txt")).unwrap(),
+            "changed\n"
+        );
+    }
+
+    #[test]
+    fn stashing_a_path_in_a_sparse_checkout_leaves_left_out_files_alone() {
+        let repo = sparse_repo();
+        repo.write_file("keep/a.txt", "changed\n");
+
+        super::stash_save_paths_in(repo.path(), &["keep/a.txt".to_string()], None, false).unwrap();
+        assert!(!repo.path().join("drop/b.txt").exists());
+        assert_eq!(porcelain(repo.path()), "");
+        assert_eq!(
+            git(repo.path(), &["ls-files", "-t", "drop"]),
+            "S drop/b.txt\nS drop/c.txt\n"
+        );
+
+        super::stash_restore_with_cli(repo.path(), "pop", 0).unwrap();
+        assert!(!repo.path().join("drop/b.txt").exists());
         assert_eq!(
             fs::read_to_string(repo.path().join("keep/a.txt")).unwrap(),
             "changed\n"

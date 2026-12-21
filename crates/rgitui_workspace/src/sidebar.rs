@@ -99,6 +99,12 @@ pub enum SidebarEvent {
     FileRenameRequested(String),
     /// Turn a resolved conflict back into an unresolved one.
     RevertConflictResolution(String),
+    /// Stash only this file's changes, taking it as an untracked file when
+    /// `untracked` is set.
+    StashFile {
+        path: String,
+        untracked: bool,
+    },
     /// Move a working-tree file to the rollback area.
     FileDelete(String),
     /// Discard every file under a directory row of the unstaged list.
@@ -2413,6 +2419,7 @@ enum RowMenuTarget {
         can_rename: bool,
         can_delete: bool,
         revert_conflict: bool,
+        untracked: bool,
     },
 }
 
@@ -2620,6 +2627,7 @@ impl RowMenuTarget {
                 can_rename,
                 can_delete,
                 revert_conflict,
+                untracked,
             } => {
                 let mut items = Vec::new();
                 if *revert_conflict {
@@ -2627,6 +2635,16 @@ impl RowMenuTarget {
                         IconName::Undo,
                         t!("sidebar.file_revert_conflict_resolution"),
                         SidebarEvent::RevertConflictResolution(path.clone()),
+                    ));
+                }
+                if !*conflicted {
+                    items.push(RowMenuItem::new(
+                        IconName::Stash,
+                        t!("sidebar.file_stash"),
+                        SidebarEvent::StashFile {
+                            path: path.clone(),
+                            untracked: *untracked,
+                        },
                     ));
                 }
                 if *can_rename && !*staged && !*conflicted {
@@ -4868,6 +4886,7 @@ impl FileRowContext {
             .is_some_and(|(selected, is_staged)| *is_staged == staged && *selected == path);
         let kind = file.kind;
         let conflicted = !staged && kind == FileChangeKind::Conflicted;
+        let untracked = kind == FileChangeKind::Untracked;
         let id_prefix = if staged {
             "staged-file"
         } else {
@@ -4921,6 +4940,7 @@ impl FileRowContext {
                                     can_rename,
                                     can_delete,
                                     revert_conflict,
+                                    untracked,
                                 },
                                 event.position,
                                 cx,
@@ -5563,12 +5583,39 @@ mod tests {
                 can_rename,
                 can_delete: true,
                 revert_conflict: false,
+                untracked: false,
             }
             .items()
         };
-        assert_eq!(menu(false, false, true).len(), 2);
-        assert_eq!(menu(true, false, false).len(), 1);
+        assert_eq!(menu(false, false, true).len(), 3);
+        assert_eq!(menu(true, false, false).len(), 2);
         assert!(menu(false, true, false).is_empty());
+    }
+
+    #[test]
+    fn a_file_menu_stashes_the_selected_file() {
+        let items = RowMenuTarget::File {
+            path: "new.txt".to_string(),
+            staged: false,
+            conflicted: false,
+            can_rename: true,
+            can_delete: true,
+            revert_conflict: false,
+            untracked: true,
+        }
+        .items();
+        let stash = items
+            .iter()
+            .flatten()
+            .find(|item| matches!(item.event, SidebarEvent::StashFile { .. }))
+            .expect("stash item");
+        assert_eq!(
+            stash.event,
+            SidebarEvent::StashFile {
+                path: "new.txt".to_string(),
+                untracked: true,
+            }
+        );
     }
 
     #[test]
@@ -5580,9 +5627,10 @@ mod tests {
             can_rename: false,
             can_delete: true,
             revert_conflict: true,
+            untracked: false,
         }
         .items();
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 3);
         assert_eq!(
             items[0].as_ref().map(|item| &item.event),
             Some(&SidebarEvent::RevertConflictResolution("a.txt".to_string()))
