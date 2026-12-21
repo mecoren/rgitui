@@ -36,6 +36,7 @@ pub enum FileOpError {
     InvalidName(NameProblem),
     AlreadyExists,
     Io(std::io::Error),
+    Index(git2::Error),
 }
 
 impl fmt::Display for FileOpError {
@@ -52,6 +53,7 @@ impl fmt::Display for FileOpError {
             FileOpError::InvalidName(problem) => write!(f, "invalid file name: {problem:?}"),
             FileOpError::AlreadyExists => write!(f, "the target already exists"),
             FileOpError::Io(error) => write!(f, "{error}"),
+            FileOpError::Index(error) => write!(f, "updating the index failed: {error}"),
         }
     }
 }
@@ -61,6 +63,7 @@ impl std::error::Error for FileOpError {
         match self {
             FileOpError::NotARepository(error) => Some(error),
             FileOpError::Io(error) => Some(error),
+            FileOpError::Index(error) => Some(error),
             _ => None,
         }
     }
@@ -72,31 +75,103 @@ impl From<std::io::Error> for FileOpError {
     }
 }
 
-/// Rename `relative_path` to `new_name` in the same directory, leaving the
-/// index untouched. Returns the new path relative to the working tree.
+/// Rename `relative_path` to `new_name` in the same directory.
+///
+/// A tracked file's stage-0 index entry moves with it, keeping staged content
+/// staged and turning the change into a rename in Git's view. Entries Git must
+/// not move (conflicted, skip-worktree, assume-unchanged, intent-to-add, or a
+/// target path already in the index) are left alone. Returns the new path
+/// relative to the working tree.
 pub fn rename_worktree_file(
     repo_path: &Path,
     worktree_path: &Path,
     relative_path: &Path,
     new_name: &str,
 ) -> Result<PathBuf, FileOpError> {
-    let (_repo, root, source) = resolve_existing(repo_path, worktree_path, relative_path)?;
+    let (repo, root, source) = resolve_existing(repo_path, worktree_path, relative_path)?;
     validate_file_name(new_name).map_err(FileOpError::InvalidName)?;
     let parent = source.parent().ok_or(FileOpError::NotAFile)?;
     let target = parent.join(new_name);
-    if target.exists() {
-        if same_file::is_same_file(&source, &target).unwrap_or(false) {
-            case_only_rename(&source, &target)?;
-        } else {
-            return Err(FileOpError::AlreadyExists);
-        }
+    let case_only = target.exists() && same_file::is_same_file(&source, &target).unwrap_or(false);
+    if target.exists() && !case_only {
+        return Err(FileOpError::AlreadyExists);
+    }
+    if case_only {
+        case_only_rename(&source, &target)?;
     } else {
         fs::rename(&source, &target)?;
     }
-    Ok(target
+
+    let old_rel = source
         .strip_prefix(&root)
-        .map(Path::to_path_buf)
-        .unwrap_or(target))
+        .map_err(|_| FileOpError::OutsideWorktree)?
+        .to_path_buf();
+    let new_rel = target
+        .strip_prefix(&root)
+        .map_err(|_| FileOpError::OutsideWorktree)?
+        .to_path_buf();
+    if let Err(error) = move_index_entry(&repo, &old_rel, &new_rel) {
+        // Keep disk and index in step: if the entry could not move, put the
+        // file back where it was.
+        if case_only {
+            let _ = case_only_rename(&target, &source);
+        } else {
+            let _ = fs::rename(&target, &source);
+        }
+        return Err(FileOpError::Index(error));
+    }
+    Ok(new_rel)
+}
+
+/// Move a tracked stage-0 entry from `old_rel` to `new_rel`, leaving every
+/// other index entry untouched.
+fn move_index_entry(repo: &Repository, old_rel: &Path, new_rel: &Path) -> Result<(), git2::Error> {
+    const CE_INTENT_TO_ADD: u16 = 0x2000;
+    const CE_SKIP_WORKTREE: u16 = 0x4000;
+    const CE_ASSUME_VALID: u16 = 0x8000;
+    const CE_STAGE_MASK: u16 = 0x3000;
+
+    let mut index = repo.index()?;
+    let old_bytes = index_path_bytes(old_rel);
+    let new_bytes = index_path_bytes(new_rel);
+    let case_only = old_bytes.eq_ignore_ascii_case(&new_bytes);
+    if index.conflict_get(old_rel).is_ok() || index.conflict_get(new_rel).is_ok() {
+        return Ok(());
+    }
+    let Some(mut entry) = index.get_path(old_rel, 0) else {
+        return Ok(());
+    };
+    if entry.flags_extended & (CE_INTENT_TO_ADD | CE_SKIP_WORKTREE | CE_ASSUME_VALID) != 0 {
+        return Ok(());
+    }
+    if let Some(existing) = index.get_path(new_rel, 0) {
+        // Case-insensitive platforms may resolve the new spelling to the old
+        // entry itself; only a genuinely different entry blocks the move.
+        if !(case_only && existing.path == old_bytes) {
+            return Ok(());
+        }
+    }
+
+    entry.path = new_bytes;
+    entry.flags &= !CE_STAGE_MASK;
+    index.remove_path(old_rel)?;
+    index.add(&entry)?;
+    index.write()?;
+    Ok(())
+}
+
+/// Repository-relative path in the byte form the index stores: `/` separated.
+fn index_path_bytes(relative: &Path) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for component in relative.components() {
+        if let Component::Normal(part) = component {
+            if !bytes.is_empty() {
+                bytes.push(b'/');
+            }
+            bytes.extend_from_slice(part.as_encoded_bytes());
+        }
+    }
+    bytes
 }
 
 /// Move `relative_path` into `rollback_dir`, returning where it landed.
@@ -295,6 +370,45 @@ mod tests {
 
     use super::*;
 
+    fn fresh_index(repo: &TempRepo) -> git2::Index {
+        git2::Repository::open(repo.path())
+            .expect("repo")
+            .index()
+            .expect("index")
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) -> String {
+        let output = crate::project::git_command()
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("git should run");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn repo_with_conflict() -> TempRepo {
+        let repo = TempRepo::init();
+        repo.commit_file("a.txt", "base\n", "base");
+        git_ok(repo.path(), &["branch", "other"]);
+        repo.commit_file("a.txt", "ours\n", "ours");
+        git_ok(repo.path(), &["checkout", "-q", "other"]);
+        repo.commit_file("a.txt", "theirs\n", "theirs");
+        git_ok(repo.path(), &["checkout", "-q", "main"]);
+        let merge = crate::project::git_command()
+            .current_dir(repo.path())
+            .args(["merge", "other"])
+            .output()
+            .expect("git merge should run");
+        assert!(!merge.status.success(), "merge should conflict");
+        repo
+    }
+
     #[test]
     fn renames_an_untracked_file_without_touching_the_index() {
         let repo = TempRepo::init();
@@ -304,23 +418,131 @@ mod tests {
         assert_eq!(new, Path::new("b.txt"));
         assert!(repo.path().join("b.txt").exists());
         assert!(!repo.path().join("a.txt").exists());
-        assert!(repo
-            .repo()
-            .index()
-            .expect("index")
-            .get_path(Path::new("a.txt"), 0)
-            .is_none());
+        assert!(fresh_index(&repo).get_path(Path::new("a.txt"), 0).is_none());
     }
 
     #[test]
-    fn rename_leaves_a_tracked_files_index_entry_alone() {
+    fn a_rename_moves_the_tracked_files_index_entry() {
         let repo = TempRepo::init();
-        repo.commit_file("a.txt", "a", "add");
+        let head_blob = repo.commit_file("a.txt", "a", "add");
+        let blob = repo
+            .repo()
+            .find_commit(head_blob)
+            .expect("commit")
+            .tree()
+            .expect("tree")
+            .get_path(Path::new("a.txt"))
+            .expect("entry")
+            .id();
         rename_worktree_file(repo.path(), repo.path(), Path::new("a.txt"), "b.txt")
             .expect("rename should succeed");
-        let index = repo.repo().index().expect("index");
-        assert!(index.get_path(Path::new("a.txt"), 0).is_some());
+        let index = fresh_index(&repo);
+        assert!(index.get_path(Path::new("a.txt"), 0).is_none());
+        let moved = index.get_path(Path::new("b.txt"), 0).expect("b.txt entry");
+        assert_eq!(moved.id, blob);
+    }
+
+    #[test]
+    fn a_rename_keeps_staged_content_as_staged() {
+        let repo = TempRepo::init();
+        repo.commit_file("a.txt", "base\n", "add");
+        repo.write_file("a.txt", "staged\n");
+        repo.stage("a.txt");
+        repo.write_file("a.txt", "worktree\n");
+        let staged_oid = fresh_index(&repo)
+            .get_path(Path::new("a.txt"), 0)
+            .expect("staged entry")
+            .id;
+
+        rename_worktree_file(repo.path(), repo.path(), Path::new("a.txt"), "b.txt")
+            .expect("rename should succeed");
+
+        let index = fresh_index(&repo);
+        assert!(index.get_path(Path::new("a.txt"), 0).is_none());
+        let moved = index.get_path(Path::new("b.txt"), 0).expect("b.txt entry");
+        assert_eq!(
+            moved.id, staged_oid,
+            "the staged blob must not be replaced by the worktree content"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.path().join("b.txt")).expect("worktree"),
+            "worktree\n"
+        );
+    }
+
+    #[test]
+    fn a_rename_undo_moves_the_index_entry_back() {
+        let repo = TempRepo::init();
+        repo.commit_file("a.txt", "a\n", "add");
+        let oid = fresh_index(&repo)
+            .get_path(Path::new("a.txt"), 0)
+            .expect("entry")
+            .id;
+        rename_worktree_file(repo.path(), repo.path(), Path::new("a.txt"), "b.txt")
+            .expect("rename should succeed");
+        rename_worktree_file(repo.path(), repo.path(), Path::new("b.txt"), "a.txt")
+            .expect("rename back should succeed");
+        let index = fresh_index(&repo);
         assert!(index.get_path(Path::new("b.txt"), 0).is_none());
+        assert_eq!(
+            index
+                .get_path(Path::new("a.txt"), 0)
+                .expect("a.txt entry")
+                .id,
+            oid
+        );
+    }
+
+    #[test]
+    fn a_rename_does_not_move_a_conflicted_entry() {
+        let repo = repo_with_conflict();
+        rename_worktree_file(repo.path(), repo.path(), Path::new("a.txt"), "b.txt")
+            .expect("rename should succeed");
+        let index = fresh_index(&repo);
+        assert!(index.get_path(Path::new("b.txt"), 0).is_none());
+        assert!(
+            index.conflict_get(Path::new("a.txt")).is_ok(),
+            "the conflict entry stays under its old path"
+        );
+    }
+
+    #[test]
+    fn a_rename_leaves_a_skip_worktree_entry_alone() {
+        let repo = TempRepo::init();
+        repo.commit_file("a.txt", "a\n", "add");
+        git_ok(repo.path(), &["update-index", "--skip-worktree", "a.txt"]);
+        rename_worktree_file(repo.path(), repo.path(), Path::new("a.txt"), "b.txt")
+            .expect("rename should succeed");
+        let index = fresh_index(&repo);
+        assert!(index.get_path(Path::new("b.txt"), 0).is_none());
+        assert!(
+            index.get_path(Path::new("a.txt"), 0).is_some(),
+            "skip-worktree entry must not be moved"
+        );
+    }
+
+    #[test]
+    fn a_rename_does_not_overwrite_an_existing_index_entry() {
+        let repo = TempRepo::init();
+        repo.commit_file("a.txt", "a\n", "add");
+        repo.write_file("b.txt", "staged b\n");
+        repo.stage("b.txt");
+        fs::remove_file(repo.path().join("b.txt")).expect("remove worktree b.txt");
+        let b_oid = fresh_index(&repo)
+            .get_path(Path::new("b.txt"), 0)
+            .expect("b entry")
+            .id;
+
+        rename_worktree_file(repo.path(), repo.path(), Path::new("a.txt"), "b.txt")
+            .expect("rename should succeed");
+
+        let index = fresh_index(&repo);
+        assert_eq!(
+            index.get_path(Path::new("b.txt"), 0).expect("b entry").id,
+            b_oid,
+            "an existing index entry must not be overwritten"
+        );
+        assert!(index.get_path(Path::new("a.txt"), 0).is_some());
     }
 
     #[test]
@@ -394,6 +616,38 @@ mod tests {
         assert!(
             names.iter().any(|name| name == "A.txt"),
             "the file should be spelled A.txt, got {names:?}"
+        );
+    }
+
+    #[test]
+    fn a_case_only_rename_updates_a_tracked_index_entry() {
+        let repo = TempRepo::init();
+        repo.commit_file("a.txt", "a\n", "add");
+        let blob = fresh_index(&repo)
+            .get_path(Path::new("a.txt"), 0)
+            .expect("entry")
+            .id;
+        rename_worktree_file(repo.path(), repo.path(), Path::new("a.txt"), "A.txt")
+            .expect("case-only rename should succeed");
+        let index = fresh_index(&repo);
+        let paths: Vec<String> = index
+            .iter()
+            .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
+            .collect();
+        assert!(
+            paths.iter().any(|path| path == "A.txt"),
+            "index paths: {paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|path| path == "a.txt"),
+            "index paths: {paths:?}"
+        );
+        assert_eq!(
+            index
+                .get_path(Path::new("A.txt"), 0)
+                .expect("A.txt entry")
+                .id,
+            blob
         );
     }
 
