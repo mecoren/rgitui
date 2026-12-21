@@ -885,6 +885,19 @@ pub(super) fn subscribe_confirm_dialog(
                                 proj.push_default_at(true, &worktree_path, cx).detach();
                             });
                         }
+                        ConfirmAction::PushDiverged { .. } => {
+                            let worktree_path = this.effective_worktree_path(cx);
+                            project.update(cx, |proj, cx| {
+                                proj.push_default_at(true, &worktree_path, cx).detach();
+                            });
+                        }
+                        ConfirmAction::PushNeedsFetch { remote, .. } => {
+                            let worktree_path = this.effective_worktree_path(cx);
+                            let remote = remote.clone();
+                            project.update(cx, |proj, cx| {
+                                proj.fetch_at(&remote, &worktree_path, cx).detach();
+                            });
+                        }
                         ConfirmAction::BranchDelete(name) => {
                             let tip_oid = project
                                 .read(cx)
@@ -4109,9 +4122,7 @@ pub(super) fn subscribe_toolbar(
             }
             ToolbarEvent::Push => {
                 let worktree_path = this.effective_worktree_path(cx);
-                _project.update(cx, |proj, cx| {
-                    proj.push_default_at(false, &worktree_path, cx).detach();
-                });
+                this.push_with_preflight(_project.clone(), worktree_path, cx);
             }
             ToolbarEvent::StashSave => {
                 this.dialogs.stash_save_dialog.update(cx, |d, cx| {

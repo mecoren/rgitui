@@ -9,7 +9,7 @@ use crate::ref_picker::{
 };
 use crate::{CommandId, CommitPanelEvent, ConfirmAction, ToastKind};
 use rgitui_diff::{CopyKind, SelectionStep};
-use rgitui_git::PullLocalChanges;
+use rgitui_git::{GitProject, PullLocalChanges, PushTargetState};
 use rgitui_graph::GraphViewEvent;
 
 use super::{
@@ -619,9 +619,8 @@ impl Workspace {
             }
             CommandId::Push => {
                 let worktree_path = tab.effective_repo_path(cx);
-                tab.project.update(cx, |proj, cx| {
-                    proj.push_default_at(false, &worktree_path, cx).detach();
-                });
+                let project = tab.project.clone();
+                self.push_with_preflight(project, worktree_path, cx);
             }
             // PushAll and PullAll are handled in execute_command (iterates all tabs).
             // Adding no-op arms here to satisfy exhaustiveness checker since
@@ -1725,6 +1724,70 @@ impl Workspace {
         self.dialogs.confirm_dialog.update(cx, |dialog, cx| {
             dialog.show_with_warning(ConfirmAction::BranchDelete(name), warning, cx);
         });
+    }
+
+    /// Push the active checkout after checking where the remote branch stands.
+    ///
+    /// A ready branch (or one the preflight could not inspect) pushes right
+    /// away, so an ordinary push stays one action. A diverged branch asks
+    /// before the force-with-lease push; a branch behind the remote offers to
+    /// fetch first.
+    pub(super) fn push_with_preflight(
+        &mut self,
+        project: Entity<GitProject>,
+        worktree_path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let inspect = project.update(cx, |proj, cx| {
+            proj.inspect_push_at(None, &worktree_path, cx)
+        });
+        let push_project = project.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = inspect.await;
+            cx.update(|cx| {
+                this.update(cx, |this, cx| match outcome {
+                    Err(error) => {
+                        log::debug!("push preflight unavailable, pushing directly: {error}");
+                        push_project.update(cx, |proj, cx| {
+                            proj.push_default_at(false, &worktree_path, cx).detach();
+                        });
+                    }
+                    Ok(inspection) => match inspection.state {
+                        PushTargetState::Ready => {
+                            push_project.update(cx, |proj, cx| {
+                                proj.push_default_at(false, &worktree_path, cx).detach();
+                            });
+                        }
+                        PushTargetState::Diverged => {
+                            this.dialogs.confirm_dialog.update(cx, |cd, cx| {
+                                cd.show_visible(
+                                    ConfirmAction::PushDiverged {
+                                        remote: inspection.remote,
+                                        branch: inspection.branch,
+                                        ahead: inspection.ahead,
+                                        behind: inspection.behind,
+                                    },
+                                    cx,
+                                );
+                            });
+                        }
+                        PushTargetState::FetchRequired => {
+                            this.dialogs.confirm_dialog.update(cx, |cd, cx| {
+                                cd.show_visible(
+                                    ConfirmAction::PushNeedsFetch {
+                                        remote: inspection.remote,
+                                        behind: inspection.behind,
+                                    },
+                                    cx,
+                                );
+                            });
+                        }
+                    },
+                })
+                .ok();
+            });
+        })
+        .detach();
     }
 
     /// Cherry-picks or reverts the commit selected in the graph, through the

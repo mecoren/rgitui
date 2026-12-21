@@ -20,6 +20,7 @@ mod messages;
 mod network;
 mod prompt_diff;
 mod proxy;
+mod push_preview;
 mod rebase;
 mod reflog;
 mod refresh;
@@ -181,6 +182,7 @@ pub use prompt_diff::{
     compute_prompt_diff, compute_range_prompt, linguist_generated_paths, recent_commit_subjects,
     PromptDiffBase, PromptFileDiff, RangePrompt,
 };
+pub use push_preview::{PushInspection, PushTargetState};
 pub use reflog::{compute_reflog, ReflogEntryInfo};
 pub use refresh::gather_refresh_data;
 pub use refresh::{enrich_commit_info, extract_co_authors};

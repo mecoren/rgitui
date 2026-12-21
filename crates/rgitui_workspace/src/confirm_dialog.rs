@@ -25,6 +25,19 @@ pub enum ConfirmAction {
     DiscardAll,
     CleanUntracked,
     ForcePush,
+    /// Pushing would overwrite a remote branch that has commits the local
+    /// branch does not; confirm a force-with-lease push.
+    PushDiverged {
+        remote: String,
+        branch: String,
+        ahead: u32,
+        behind: u32,
+    },
+    /// The remote branch has commits the local branch does not; offer to fetch.
+    PushNeedsFetch {
+        remote: String,
+        behind: u32,
+    },
     StashDrop(usize),
     BranchDelete(String),
     TagDelete(String),
@@ -168,9 +181,12 @@ impl ConfirmDialog {
 
     fn severity_icon(&self) -> IconName {
         match &self.action {
-            Some(ConfirmAction::ForcePush | ConfirmAction::RemoteBranchRename { .. }) => {
-                IconName::AlertTriangle
-            }
+            Some(
+                ConfirmAction::ForcePush
+                | ConfirmAction::PushDiverged { .. }
+                | ConfirmAction::RemoteBranchRename { .. },
+            ) => IconName::AlertTriangle,
+            Some(ConfirmAction::PushNeedsFetch { .. }) => IconName::Refresh,
             Some(ConfirmAction::CloseTab { .. }) => IconName::X,
             Some(_) => IconName::Trash,
             None => IconName::Check,
@@ -179,9 +195,11 @@ impl ConfirmDialog {
 
     fn severity_color(&self) -> Color {
         match &self.action {
-            Some(ConfirmAction::ForcePush | ConfirmAction::RemoteBranchRename { .. }) => {
-                Color::Warning
-            }
+            Some(
+                ConfirmAction::ForcePush
+                | ConfirmAction::PushDiverged { .. }
+                | ConfirmAction::RemoteBranchRename { .. },
+            ) => Color::Warning,
             Some(_) if self.is_destructive() => Color::Error,
             _ => Color::Accent,
         }
@@ -211,7 +229,10 @@ impl ConfirmDialog {
             Some(ConfirmAction::ResetSoft(_)) => t!("confirm.reset"),
             Some(ConfirmAction::ResetMixed(_)) => t!("confirm.reset"),
             Some(ConfirmAction::AbortOperation(_)) => t!("common.abort"),
-            Some(ConfirmAction::ForcePush) => t!("confirm.force_push"),
+            Some(ConfirmAction::ForcePush | ConfirmAction::PushDiverged { .. }) => {
+                t!("confirm.force_push")
+            }
+            Some(ConfirmAction::PushNeedsFetch { .. }) => t!("confirm.fetch"),
             Some(ConfirmAction::WorktreeRemove(_)) => t!("confirm.remove_worktree"),
             Some(ConfirmAction::WorktreeRemoveWithBranch { .. }) => {
                 t!("confirm.remove_worktree_branch")
@@ -247,6 +268,33 @@ impl ConfirmDialog {
             ConfirmAction::ForcePush => (
                 t!("confirm.title.force_push"),
                 t!("confirm.body.force_push"),
+            ),
+            ConfirmAction::PushDiverged {
+                remote,
+                branch,
+                ahead,
+                behind,
+            } => (
+                t!("confirm.title.push_diverged"),
+                t!(
+                    "confirm.body.push_diverged",
+                    remote = remote,
+                    branch = branch,
+                    ahead = ahead,
+                    behind = behind
+                ),
+            ),
+            ConfirmAction::PushNeedsFetch { remote, behind } => (
+                t!("confirm.title.push_needs_fetch"),
+                if *behind == 0 {
+                    t!("confirm.body.push_needs_fetch", remote = remote)
+                } else {
+                    tp!(
+                        "confirm.body.push_needs_fetch_behind",
+                        *behind as usize,
+                        remote = remote
+                    )
+                },
             ),
             ConfirmAction::StashDrop(index) => (
                 t!("confirm.title.drop_stash"),
@@ -436,6 +484,16 @@ mod tests {
             ConfirmAction::DiscardAll,
             ConfirmAction::CleanUntracked,
             ConfirmAction::ForcePush,
+            ConfirmAction::PushDiverged {
+                remote: "origin".into(),
+                branch: "main".into(),
+                ahead: 1,
+                behind: 1,
+            },
+            ConfirmAction::PushNeedsFetch {
+                remote: "origin".into(),
+                behind: 2,
+            },
             ConfirmAction::StashDrop(0),
             ConfirmAction::BranchDelete("feature".into()),
             ConfirmAction::TagDelete("v1.0".into()),
@@ -566,6 +624,22 @@ mod tests {
                 "Abort",
             ),
             (Some(ConfirmAction::ForcePush), "Force Push"),
+            (
+                Some(ConfirmAction::PushDiverged {
+                    remote: "origin".into(),
+                    branch: "main".into(),
+                    ahead: 2,
+                    behind: 1,
+                }),
+                "Force Push",
+            ),
+            (
+                Some(ConfirmAction::PushNeedsFetch {
+                    remote: "origin".into(),
+                    behind: 1,
+                }),
+                "Fetch",
+            ),
             (
                 Some(ConfirmAction::WorktreeRemove("/tmp/wt".into())),
                 "Remove Worktree",
@@ -724,5 +798,35 @@ mod tests {
             .as_ref(),
             "Your unstaged changes to 2 files are lost. This cannot be undone."
         );
+    }
+
+    #[test]
+    fn push_preflight_dialogs_explain_the_remote_state() {
+        let text = |action| ConfirmDialog::text(&action);
+        let (title, body) = text(ConfirmAction::PushDiverged {
+            remote: "origin".into(),
+            branch: "main".into(),
+            ahead: 2,
+            behind: 1,
+        });
+        assert_eq!(title.as_ref(), "Push Diverged");
+        assert!(body.contains("origin"), "{body}");
+        assert!(body.contains("main"), "{body}");
+        assert!(body.contains("2"), "{body}");
+        assert!(body.contains("1"), "{body}");
+
+        let (title, body) = text(ConfirmAction::PushNeedsFetch {
+            remote: "origin".into(),
+            behind: 3,
+        });
+        assert_eq!(title.as_ref(), "Remote Has New Commits");
+        assert!(body.contains("origin"), "{body}");
+        assert!(body.contains('3'), "{body}");
+
+        let (_, body) = text(ConfirmAction::PushNeedsFetch {
+            remote: "origin".into(),
+            behind: 0,
+        });
+        assert!(body.contains("origin"), "{body}");
     }
 }
