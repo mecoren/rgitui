@@ -1619,6 +1619,10 @@ impl Render for Workspace {
                                     .when(bottom_panel_mode == BottomPanelMode::FileHistory, |el| {
                                         el.child(active_tab.file_history_view.clone())
                                     })
+                                    .when(
+                                        bottom_panel_mode == BottomPanelMode::SelectionHistory,
+                                        |el| el.child(active_tab.selection_history_view.clone()),
+                                    )
                                     .when(bottom_panel_mode == BottomPanelMode::Reflog, |el| {
                                         el.child(active_tab.reflog_view.clone())
                                     })
@@ -3352,6 +3356,7 @@ impl Workspace {
             | BottomPanelMode::Blame
             | BottomPanelMode::FileHistory
             | BottomPanelMode::Worktrees => return None,
+            BottomPanelMode::SelectionHistory => t!("selection_history.tab"),
             BottomPanelMode::Reflog => t!("reflog.title"),
             BottomPanelMode::Submodules => t!("submodules.title"),
             BottomPanelMode::GlobalSearch => t!("workspace.bottom.search"),

@@ -701,6 +701,12 @@ pub(crate) fn palette_commands() -> Vec<PaletteCommand> {
             key!("palette.category.view"),
         ),
         PaletteCommand::new(
+            CommandId::DiffHistoryForSelection,
+            key!("palette.command.history_for_selection"),
+            key!("palette.description.history_for_selection"),
+            key!("palette.category.view"),
+        ),
+        PaletteCommand::new(
             CommandId::CopyDiffAsPatch,
             key!("palette.command.copy_diff_as_patch"),
             key!("palette.description.copy_diff_as_patch"),

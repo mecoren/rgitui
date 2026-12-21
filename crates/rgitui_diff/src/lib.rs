@@ -121,6 +121,12 @@ pub enum DiffViewerEvent {
         source: DiffSource,
         generation: u64,
     },
+    /// The user asked for the history of the lines selected in a working-tree
+    /// diff. `range` is 1-based and inclusive in the file on disk.
+    ShowSelectionHistory {
+        path: String,
+        range: (u32, u32),
+    },
 }
 
 /// Why a key press in the viewer did nothing.
@@ -2939,6 +2945,68 @@ impl DiffViewer {
     /// file, ignoring the current selection.
     pub fn revert_file(&mut self, cx: &mut Context<Self>) {
         self.request_whole_file_patch(DiffOperation::Revert, cx);
+    }
+
+    /// The 1-based inclusive line range in the file on disk covered by the
+    /// current row or text selection, or `None` when there is no selection or
+    /// it only covers lines with no new-side number.
+    pub fn selected_file_line_range(&self) -> Option<(u32, u32)> {
+        let (rows, _side) = self.action_rows()?;
+        let start = rows.start;
+        let end = rows.end.min(self.row_count());
+        let mut min: Option<usize> = None;
+        let mut max: Option<usize> = None;
+        match &self.display_mode {
+            DiffDisplayMode::Unified => {
+                for row in self.display_rows.get(start..end).unwrap_or(&[]) {
+                    if let DisplayRow::Line {
+                        new_num: Some(line),
+                        ..
+                    } = row
+                    {
+                        min = Some(min.map_or(*line, |current| current.min(*line)));
+                        max = Some(max.map_or(*line, |current| current.max(*line)));
+                    }
+                }
+            }
+            DiffDisplayMode::SideBySide => {
+                for row in self.sbs_rows.get(start..end).unwrap_or(&[]) {
+                    if let SideBySideRow::Pair {
+                        right_num: Some(line),
+                        ..
+                    } = row
+                    {
+                        min = Some(min.map_or(*line, |current| current.min(*line)));
+                        max = Some(max.map_or(*line, |current| current.max(*line)));
+                    }
+                }
+            }
+            DiffDisplayMode::ThreeWay => {}
+        }
+        min.zip(max).map(|(start, end)| (start as u32, end as u32))
+    }
+
+    /// Ask the workspace for the commit history of the selected lines when the
+    /// viewer shows a working-tree diff. Committed, stashed and compared
+    /// content has no working-tree line numbers to follow, so those views are
+    /// ignored.
+    pub fn history_for_selection(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        if !matches!(self.source, DiffSource::Worktree) {
+            cx.notify();
+            return;
+        }
+        let Some(path) = self.file_path().map(str::to_string) else {
+            cx.notify();
+            return;
+        };
+        let Some(range) = self.selected_file_line_range() else {
+            cx.emit(DiffViewerEvent::NothingToActOn(NothingToActOn::NoCursor));
+            cx.notify();
+            return;
+        };
+        cx.emit(DiffViewerEvent::ShowSelectionHistory { path, range });
+        cx.notify();
     }
 
     /// The rows an operation acts on: the rows selected in the gutter, or
@@ -8790,6 +8858,66 @@ mod view_tests {
         });
         use super::DisplayLineKind::*;
         assert_eq!(kinds, vec![Context, Deletion, Deletion, Addition, Addition]);
+    }
+
+    #[test]
+    fn history_for_selection_reports_the_selected_new_side_lines() {
+        let mut probe = ViewTest::open(StagingProbe::new);
+        show(&mut probe, substitution_diff(), DiffSource::Worktree);
+        probe.update(|probe, _, cx| {
+            probe.viewer.update(cx, |viewer, cx| {
+                viewer.selected_lines = Some(4..6);
+                viewer.history_for_selection(cx);
+            });
+        });
+        probe.read(|probe, _| {
+            assert_eq!(
+                probe.request_events(),
+                vec![DiffViewerEvent::ShowSelectionHistory {
+                    path: PATH.to_string(),
+                    range: (2, 3),
+                }]
+            );
+        });
+    }
+
+    #[test]
+    fn history_for_selection_without_a_selection_asks_for_one() {
+        let mut probe = ViewTest::open(StagingProbe::new);
+        show(&mut probe, substitution_diff(), DiffSource::Worktree);
+        probe.update(|probe, _, cx| {
+            probe
+                .viewer
+                .update(cx, |viewer, cx| viewer.history_for_selection(cx));
+        });
+        probe.read(|probe, _| {
+            assert_eq!(
+                probe.request_events(),
+                vec![DiffViewerEvent::NothingToActOn(NothingToActOn::NoCursor)]
+            );
+        });
+    }
+
+    #[test]
+    fn history_for_selection_ignores_committed_content() {
+        let mut probe = ViewTest::open(StagingProbe::new);
+        show(
+            &mut probe,
+            substitution_diff(),
+            DiffSource::Commit(OID.to_string()),
+        );
+        probe.update(|probe, _, cx| {
+            probe.viewer.update(cx, |viewer, cx| {
+                viewer.selected_lines = Some(4..6);
+                viewer.history_for_selection(cx);
+            });
+        });
+        probe.read(|probe, _| {
+            assert!(!probe
+                .request_events()
+                .iter()
+                .any(|event| matches!(event, DiffViewerEvent::ShowSelectionHistory { .. })));
+        });
     }
 
     #[test]

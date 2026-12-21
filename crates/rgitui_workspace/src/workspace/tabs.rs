@@ -124,6 +124,7 @@ impl Workspace {
         });
         let blame_view = cx.new(crate::BlameView::new);
         let file_history_view = cx.new(crate::FileHistoryView::new);
+        let selection_history_view = cx.new(crate::SelectionHistoryView::new);
         let reflog_view = cx.new(crate::ReflogView::new);
         let bisect_view = cx.new(crate::BisectView::new);
         let submodule_view = cx.new(crate::SubmoduleView::new);
@@ -168,6 +169,7 @@ impl Workspace {
         super::events::subscribe_toolbar(cx, &project, &toolbar);
         super::events::subscribe_blame_view(cx, &blame_view, &graph);
         super::events::subscribe_file_history_view(cx, &file_history_view, &graph);
+        super::events::subscribe_selection_history_view(cx, &selection_history_view, &graph);
         super::events::subscribe_reflog_view(cx, &project, &reflog_view, &graph);
         super::events::subscribe_bisect_view(cx, &project, &bisect_view, &graph);
         super::events::subscribe_submodule_view(cx, &submodule_view, &project);
@@ -284,6 +286,7 @@ impl Workspace {
             diff_viewer,
             blame_view,
             file_history_view,
+            selection_history_view,
             reflog_view,
             bisect_view,
             submodule_view,

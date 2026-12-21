@@ -24,9 +24,10 @@ use crate::{
     FileRenameDialogEvent, GlobalSearchView, GlobalSearchViewEvent, IdentityDialog,
     IdentityDialogEvent, InteractiveRebase, InteractiveRebaseEvent, ReflogView, ReflogViewEvent,
     RemoteDialog, RemoteDialogEvent, RenameDialog, RenameDialogEvent, RepoCloneDialog,
-    RepoCloneEvent, RepoOpener, RepoOpenerEvent, ShortcutsHelp, ShortcutsHelpEvent, Sidebar,
-    SidebarEvent, StashBranchDialog, StashBranchDialogEvent, StashSaveDialog, StashSaveDialogEvent,
-    SubmoduleView, SubmoduleViewEvent, TagDialog, TagDialogEvent, ToastKind, Toolbar, ToolbarEvent,
+    RepoCloneEvent, RepoOpener, RepoOpenerEvent, SelectionHistoryView, SelectionHistoryViewEvent,
+    ShortcutsHelp, ShortcutsHelpEvent, Sidebar, SidebarEvent, StashBranchDialog,
+    StashBranchDialogEvent, StashSaveDialog, StashSaveDialogEvent, SubmoduleView,
+    SubmoduleViewEvent, TagDialog, TagDialogEvent, ToastKind, Toolbar, ToolbarEvent,
     WorktreeDialog, WorktreeDialogEvent,
 };
 
@@ -3462,6 +3463,10 @@ pub(super) fn subscribe_diff_viewer(
                 .detach();
                 return;
             }
+            if let DiffViewerEvent::ShowSelectionHistory { path, range } = event {
+                open_selection_history(this, &project, &diff_viewer_ref, path.clone(), *range, cx);
+                return;
+            }
             if let DiffViewerEvent::DiffChanged {
                 path,
                 commit_id,
@@ -3520,7 +3525,8 @@ pub(super) fn subscribe_diff_viewer(
                     DiffViewerEvent::DiffChanged { .. }
                     | DiffViewerEvent::NothingToActOn(_)
                     | DiffViewerEvent::ContentRequested(_)
-                    | DiffViewerEvent::ReloadRequested { .. } => None,
+                    | DiffViewerEvent::ReloadRequested { .. }
+                    | DiffViewerEvent::ShowSelectionHistory { .. } => None,
                 };
                 if let Some(requested) = requested {
                     let rejection = diff_viewer_ref
@@ -3703,7 +3709,8 @@ pub(super) fn subscribe_diff_viewer(
                     DiffViewerEvent::DiffChanged { .. }
                     | DiffViewerEvent::NothingToActOn(_)
                     | DiffViewerEvent::ContentRequested(_)
-                    | DiffViewerEvent::ReloadRequested { .. } => {}
+                    | DiffViewerEvent::ReloadRequested { .. }
+                    | DiffViewerEvent::ShowSelectionHistory { .. } => {}
                 }
             }
         }
@@ -3733,7 +3740,55 @@ const BLAME_HISTORY_PREFETCH_SETTLE: std::time::Duration = std::time::Duration::
 /// up to date in place instead, once the refreshed blame and history are ready
 /// (see `Workspace::show_refreshed_file_views`).
 fn diff_change_shows_diff(mode: BottomPanelMode, refresh: bool) -> bool {
-    !refresh && matches!(mode, BottomPanelMode::Blame | BottomPanelMode::FileHistory)
+    !refresh
+        && matches!(
+            mode,
+            BottomPanelMode::Blame
+                | BottomPanelMode::FileHistory
+                | BottomPanelMode::SelectionHistory
+        )
+}
+
+/// Start loading the history of the selected lines of `path` into `diff_viewer`'s
+/// tab and switch its bottom panel to the selection history view.
+fn open_selection_history(
+    workspace: &mut Workspace,
+    project: &Entity<GitProject>,
+    diff_viewer: &Entity<DiffViewer>,
+    path: String,
+    range: (u32, u32),
+    cx: &mut Context<Workspace>,
+) {
+    let Some(tab) = workspace
+        .tabs
+        .iter()
+        .find(|tab| tab.diff_viewer == *diff_viewer)
+        .cloned()
+    else {
+        return;
+    };
+    let view = tab.selection_history_view.clone();
+    let request_id = view.update(cx, |view, cx| view.begin(path.clone(), range, cx));
+    if let Some(tab) = workspace
+        .tabs
+        .iter_mut()
+        .find(|tab| tab.diff_viewer == *diff_viewer)
+    {
+        tab.bottom_panel_mode = BottomPanelMode::SelectionHistory;
+    }
+    cx.notify();
+
+    let worktree_path = tab.effective_repo_path(cx);
+    let rel_path = std::path::PathBuf::from(path);
+    let project = project.clone();
+    cx.spawn(async move |_this, cx: &mut gpui::AsyncApp| {
+        let request = project.update(cx, |proj, cx| {
+            proj.block_history_async(&worktree_path, &rel_path, range, 100, cx)
+        });
+        let result = request.await.map_err(|error| error.to_string());
+        view.update(cx, |view, cx| view.apply_result(request_id, result, cx));
+    })
+    .detach();
 }
 
 /// Prefetch blame and history for `key` once the diff has settled on it.
@@ -4253,6 +4308,32 @@ pub(super) fn subscribe_file_history_view(
     .detach();
 }
 
+pub(super) fn subscribe_selection_history_view(
+    cx: &mut Context<Workspace>,
+    selection_history_view: &Entity<SelectionHistoryView>,
+    graph: &Entity<GraphView>,
+) {
+    let graph = graph.clone();
+    cx.subscribe(selection_history_view, {
+        move |this, _view, event: &SelectionHistoryViewEvent, cx| match event {
+            SelectionHistoryViewEvent::CommitSelected(oid_str) => {
+                if let Ok(oid) = git2::Oid::from_str(oid_str) {
+                    graph.update(cx, |g, cx| {
+                        g.scroll_to_commit(oid, cx);
+                    });
+                }
+            }
+            SelectionHistoryViewEvent::Dismissed => {
+                if let Some(tab) = this.tabs.get_mut(this.active_tab) {
+                    tab.bottom_panel_mode = BottomPanelMode::Diff;
+                    cx.notify();
+                }
+            }
+        }
+    })
+    .detach();
+}
+
 pub(super) fn subscribe_reflog_view(
     cx: &mut Context<Workspace>,
     project: &Entity<GitProject>,
@@ -4617,7 +4698,11 @@ mod tests {
 
     #[test]
     fn only_a_new_file_takes_blame_or_history_back_to_the_diff() {
-        for mode in [BottomPanelMode::Blame, BottomPanelMode::FileHistory] {
+        for mode in [
+            BottomPanelMode::Blame,
+            BottomPanelMode::FileHistory,
+            BottomPanelMode::SelectionHistory,
+        ] {
             assert!(diff_change_shows_diff(mode, false), "{mode:?}: new file");
             assert!(!diff_change_shows_diff(mode, true), "{mode:?}: refresh");
         }

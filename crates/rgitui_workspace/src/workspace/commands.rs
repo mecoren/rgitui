@@ -212,6 +212,9 @@ impl Workspace {
             CommandId::DiffShowHistory => {
                 return self.execute_command(CommandId::FileHistory, cx);
             }
+            CommandId::DiffHistoryForSelection => {
+                return self.execute_command(CommandId::DiffHistoryForSelection, cx);
+            }
             _ => {}
         }
         let Some(diff) = self
@@ -832,6 +835,10 @@ impl Workspace {
             }
             CommandId::FileHistory => {
                 self.toggle_file_history_view(tab, cx);
+            }
+            CommandId::DiffHistoryForSelection => {
+                tab.diff_viewer
+                    .update(cx, |diff, cx| diff.history_for_selection(cx));
             }
             CommandId::Reflog => {
                 self.toggle_reflog_view(tab, cx);

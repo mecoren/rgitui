@@ -27,7 +27,7 @@ use crate::file_view::FileRow;
 use crate::row_view::{INCOMING_SCOPE, NEW_SCOPE, OLD_SCOPE, RESULT_SCOPE, UNIFIED_SCOPE};
 use crate::styled::StyledLine;
 use crate::views::RowSet;
-use crate::{DiffViewer, DisplayRow, SideBySideLineKind, SideBySideRow, ThreeWayRow};
+use crate::{DiffSource, DiffViewer, DisplayRow, SideBySideLineKind, SideBySideRow, ThreeWayRow};
 
 /// The rows of the presentation on screen, which a selection's keys index.
 #[derive(Clone)]
@@ -623,6 +623,18 @@ impl DiffViewer {
                 has_rows,
                 cx,
             ));
+        let can_history = matches!(self.source, DiffSource::Worktree)
+            && self.selected_file_line_range().is_some();
+        let history_view = cx.weak_entity();
+        let menu = menu.separator().item(
+            ContextMenuItem::new(t!("diff.menu.history_for_selection"))
+                .disabled(!can_history)
+                .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    history_view
+                        .update(cx, |this, cx| this.history_for_selection(cx))
+                        .ok();
+                }),
+        );
         let view = cx.weak_entity();
         Some(
             deferred(

@@ -69,6 +69,8 @@ pub(super) enum BottomPanelMode {
     Diff,
     Blame,
     FileHistory,
+    /// History for the lines selected in the working-tree diff.
+    SelectionHistory,
     Reflog,
     Submodules,
     GlobalSearch,
@@ -250,6 +252,7 @@ pub(super) struct ProjectTab {
     pub diff_viewer: Entity<rgitui_diff::DiffViewer>,
     pub blame_view: Entity<crate::BlameView>,
     pub file_history_view: Entity<crate::FileHistoryView>,
+    pub selection_history_view: Entity<crate::SelectionHistoryView>,
     pub reflog_view: Entity<crate::ReflogView>,
     pub bisect_view: Entity<crate::BisectView>,
     pub submodule_view: Entity<crate::SubmoduleView>,
@@ -302,6 +305,10 @@ impl ProjectTab {
             (
                 BottomPanelMode::FileHistory,
                 self.file_history_view.read(cx).is_focused(window),
+            ),
+            (
+                BottomPanelMode::SelectionHistory,
+                self.selection_history_view.read(cx).is_focused(window),
             ),
             (
                 BottomPanelMode::Reflog,
@@ -1293,6 +1300,10 @@ impl Workspace {
                     }
                     BottomPanelMode::FileHistory => {
                         tab.file_history_view
+                            .update(cx, |v, cx| v.focus(window, cx));
+                    }
+                    BottomPanelMode::SelectionHistory => {
+                        tab.selection_history_view
                             .update(cx, |v, cx| v.focus(window, cx));
                     }
                     BottomPanelMode::Reflog => {

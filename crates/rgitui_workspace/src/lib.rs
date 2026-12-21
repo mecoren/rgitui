@@ -42,6 +42,7 @@ mod repo_clone_dialog;
 mod repo_opener;
 mod row_height;
 mod search_panel;
+mod selection_history_view;
 mod settings_window;
 mod shortcuts_help;
 mod sidebar;
@@ -96,6 +97,7 @@ pub use rename_dialog::*;
 pub use repo_clone_dialog::*;
 pub use repo_opener::*;
 pub use search_panel::*;
+pub use selection_history_view::*;
 pub use settings_window::{
     settings_window_options, SettingsView, SettingsViewEvent, SettingsWindow, SettingsWindowAction,
     SettingsWindowActionGlobal,

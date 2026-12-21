@@ -529,6 +529,10 @@
           "description": "Show the commit history of the file shown in the diff. Command id: `diff_show_history`."
         },
         {
+          "const": "diff::DiffHistoryForSelection",
+          "description": "Show the commits that changed the selected lines of the working-tree file. Command id: `diff_history_for_selection`."
+        },
+        {
           "const": "diff::TogglePartialSelection",
           "description": "Toggle line-level selection in the diff viewer. Command id: `toggle_partial_selection`."
         },

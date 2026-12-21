@@ -172,6 +172,7 @@ The file is reloaded when you save it. Bindings you add win over the defaults. T
 | `z` | `DiffViewer && !ConflictResolver && !modal && !TextInput` | `diff::DiffToggleImageZoom` | Switch an image between fitting the pane and its actual size. |
 | `b` | `DiffViewer && !ConflictResolver && !modal && !TextInput` | `diff::DiffShowBlame` | Blame the file shown in the diff. |
 | `h` | `DiffViewer && !ConflictResolver && !modal && !TextInput` | `diff::DiffShowHistory` | Show the commit history of the file shown in the diff. |
+| _unbound_ | — | `diff::DiffHistoryForSelection` | Show the commits that changed the selected lines of the working-tree file. |
 | `p` | `DiffViewer && !modal && !TextInput` | `diff::TogglePartialSelection` | Toggle line-level selection in the diff viewer. |
 | `s` or `shift-s` | `DiffViewer && !modal && !TextInput` | `diff::StageSelection` | Stage the hunks or lines under the diff selection. |
 | `u` or `shift-u` | `DiffViewer && !modal && !TextInput` | `diff::UnstageSelection` | Unstage the hunks or lines under the diff selection. |

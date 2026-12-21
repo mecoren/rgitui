@@ -3,6 +3,7 @@ mod auth;
 mod autostash;
 mod bisect;
 mod blame;
+mod block_history;
 mod cancel;
 #[cfg(feature = "perf")]
 mod census;
@@ -163,6 +164,7 @@ fn english_messages_env(
 
 pub use bisect::{compute_bisect_log, is_bisect_in_progress, BisectDecision, BisectLogEntry};
 pub use blame::{compute_blame, BlameEntry, BlameLine};
+pub use block_history::{BlockHistory, BlockRevision};
 pub use conflict_undo::{
     resolved_conflict_paths_at, resolved_conflicts_at, ResolvedConflict, ResolvedStage,
 };

@@ -336,6 +336,8 @@ commands! {
         DiffShowBlame "b" in "DiffViewer && !ConflictResolver && !modal && !TextInput" [hidden];
         /// Show the commit history of the file shown in the diff.
         DiffShowHistory "h" in "DiffViewer && !ConflictResolver && !modal && !TextInput" [hidden];
+        /// Show the commits that changed the selected lines of the working-tree file.
+        DiffHistoryForSelection unbound;
         /// Toggle line-level selection in the diff viewer.
         TogglePartialSelection "p" [hidden];
         /// Stage the hunks or lines under the diff selection.
