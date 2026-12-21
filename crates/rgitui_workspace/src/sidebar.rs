@@ -15,7 +15,8 @@ use gpui::{
     SharedString, Size, Subscription, UniformListScrollHandle, WeakEntity, Window,
 };
 use rgitui_git::{
-    BranchInfo, FileChangeKind, FileStatus, RemoteInfo, StashEntry, TagInfo, WorktreeInfo,
+    natural_cmp, BranchInfo, FileChangeKind, FileStatus, RemoteInfo, StashEntry, TagInfo,
+    WorktreeInfo,
 };
 use rgitui_i18n::{key, t, tp};
 use rgitui_settings::SettingsState;
@@ -1401,8 +1402,19 @@ impl Sidebar {
         cx.notify();
     }
 
-    pub fn update_tags(&mut self, mut tags: Vec<TagInfo>, cx: &mut Context<Self>) {
-        tags.sort_by_key(|a| a.name.to_lowercase());
+    pub fn update_tags(&mut self, tags: Vec<TagInfo>, cx: &mut Context<Self>) {
+        // Lowercase each name once so the comparison does not allocate on
+        // every pair, and compare naturally so version tags read in order
+        // (`v1.4.2` before `v1.4.10`).
+        let mut keyed: Vec<(TagInfo, String)> = tags
+            .into_iter()
+            .map(|tag| {
+                let key = tag.name.to_lowercase();
+                (tag, key)
+            })
+            .collect();
+        keyed.sort_by(|(_, a_key), (_, b_key)| natural_cmp(a_key, b_key));
+        let tags: Vec<TagInfo> = keyed.into_iter().map(|(tag, _)| tag).collect();
         if *self.tags == tags {
             return;
         }
@@ -6322,7 +6334,7 @@ mod tests {
 mod popover_view_tests {
     use gpui::prelude::*;
     use gpui::{div, point, px, Context, Entity, MouseButton, Render, Window};
-    use rgitui_git::{FileChangeKind, FileStatus, StashEntry};
+    use rgitui_git::{FileChangeKind, FileStatus, StashEntry, TagInfo};
     use rgitui_test_support::ViewTest;
 
     use super::{ChangeList, RowMenuTarget, Sidebar, SidebarItem, SidebarPopover};
@@ -6580,5 +6592,40 @@ mod popover_view_tests {
         host.simulate_click(point(px(SIDEBAR_WIDTH + 300.), px(300.)), MouseButton::Left);
 
         assert!(host.read(|host, cx| host.sidebar.read(cx).row_menu.is_none()));
+    }
+
+    /// Tags are version names: `v1.4.10` belongs after `v1.4.2`, not right
+    /// after `v1.4.1` as plain string order would put it.
+    #[test]
+    fn tags_sort_in_natural_order() {
+        let mut host = ViewTest::open(Host::new);
+        let input = ["v1.4.10", "V1.5.0", "v1.4.2", "v1.4.1", "v1.4.9"];
+        host.update(|host, _, cx| {
+            host.sidebar.update(cx, |sidebar, cx| {
+                let tags = input
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| TagInfo {
+                        name: (*name).to_string(),
+                        oid: git2::Oid::from_bytes(&[index as u8 + 1; 20]).expect("an oid"),
+                        message: None,
+                    })
+                    .collect();
+                sidebar.update_tags(tags, cx);
+            });
+        });
+
+        let names: Vec<String> = host.read(|host, cx| {
+            host.sidebar
+                .read(cx)
+                .tags
+                .iter()
+                .map(|tag| tag.name.clone())
+                .collect()
+        });
+        assert_eq!(
+            names,
+            ["v1.4.1", "v1.4.2", "v1.4.9", "v1.4.10", "V1.5.0"]
+        );
     }
 }

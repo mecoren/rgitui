@@ -1548,7 +1548,7 @@ fn read_refs(
     }) {
         log::warn!("Failed to enumerate repository tags: {}", e);
     }
-    tags.sort_by(|a, b| a.name.cmp(&b.name));
+    tags.sort_by(|a, b| natural_cmp(&a.name, &b.name));
 
     let mut remotes = Vec::new();
     for name in repo

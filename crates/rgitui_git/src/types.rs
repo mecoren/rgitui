@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use rgitui_i18n::{msg, Message};
 pub use rgitui_settings::PullLocalChanges;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::path::PathBuf;
 
 /// A single line from a global content search result.
@@ -159,6 +160,65 @@ pub struct TagInfo {
     pub name: String,
     pub oid: git2::Oid,
     pub message: Option<String>,
+}
+
+/// Compare two names in natural order: each run of ASCII digits compares by
+/// numeric value, so `v1.4.2` sorts before `v1.4.10`, while every other
+/// character compares by code point.
+///
+/// Callers that want case-insensitive order lowercase the names first. Digit
+/// runs with equal values break ties by length, which keeps the ordering total
+/// and independent of input order (`v1.4` before `v1.04`).
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let mut a_rest = a;
+    let mut b_rest = b;
+    loop {
+        match (a_rest.chars().next(), b_rest.chars().next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(a_ch), Some(b_ch)) if a_ch.is_ascii_digit() && b_ch.is_ascii_digit() => {
+                let (a_digits, a_tail) = split_ascii_digits(a_rest);
+                let (b_digits, b_tail) = split_ascii_digits(b_rest);
+                let order = compare_digit_runs(a_digits, b_digits);
+                if order != Ordering::Equal {
+                    return order;
+                }
+                a_rest = a_tail;
+                b_rest = b_tail;
+            }
+            (Some(a_ch), Some(b_ch)) => {
+                let order = a_ch.cmp(&b_ch);
+                if order != Ordering::Equal {
+                    return order;
+                }
+                a_rest = &a_rest[a_ch.len_utf8()..];
+                b_rest = &b_rest[b_ch.len_utf8()..];
+            }
+        }
+    }
+}
+
+/// Split `s` into its leading run of ASCII digits and the rest.
+fn split_ascii_digits(s: &str) -> (&str, &str) {
+    let end = s
+        .bytes()
+        .position(|byte| !byte.is_ascii_digit())
+        .unwrap_or(s.len());
+    (&s[..end], &s[end..])
+}
+
+/// Compare two ASCII digit runs by numeric value without parsing them, so
+/// arbitrarily long runs cannot overflow. Equal values fall back to the raw
+/// run length, then the bytes themselves.
+fn compare_digit_runs(a: &str, b: &str) -> Ordering {
+    let a_magnitude = a.trim_start_matches('0');
+    let b_magnitude = b.trim_start_matches('0');
+    a_magnitude
+        .len()
+        .cmp(&b_magnitude.len())
+        .then_with(|| a_magnitude.cmp(b_magnitude))
+        .then_with(|| a.len().cmp(&b.len()))
 }
 
 /// Information about a remote.
@@ -1145,6 +1205,51 @@ mod tests {
         assert_eq!(GitOperationKind::Discard.name().english(), "Discard");
         assert_eq!(GitOperationKind::Rebase.name().english(), "Rebase");
         assert_eq!(GitOperationKind::Bisect.name().english(), "Bisect");
+    }
+
+    #[test]
+    fn natural_cmp_orders_digit_runs_by_numeric_value() {
+        let mut names = vec![
+            "v1.4.10",
+            "v1.4.2",
+            "v1.4.1",
+            "v1.4.9",
+            "v1.5.0",
+            "v1.4.11-rc.2",
+            "v1.4.11-rc.10",
+        ];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            names,
+            [
+                "v1.4.1",
+                "v1.4.2",
+                "v1.4.9",
+                "v1.4.10",
+                "v1.4.11-rc.2",
+                "v1.4.11-rc.10",
+                "v1.5.0",
+            ]
+        );
+    }
+
+    #[test]
+    fn natural_cmp_handles_prefixes_zeros_and_long_digit_runs() {
+        // A prefix sorts before the longer name that starts with it.
+        assert_eq!(natural_cmp("v1.4", "v1.4.0"), std::cmp::Ordering::Less);
+        // Equal numeric values still have a deterministic order: the shorter
+        // digit run wins, so sorting does not depend on the input order.
+        assert_eq!(natural_cmp("v1.4", "v1.04"), std::cmp::Ordering::Less);
+        assert_eq!(natural_cmp("v1.04", "v1.4"), std::cmp::Ordering::Greater);
+        // Digit runs beyond u64 still compare by magnitude.
+        assert_eq!(
+            natural_cmp("v1.100000000000000000000", "v1.99999999999999999999"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            natural_cmp("v1.18446744073709551616", "v1.18446744073709551617"),
+            std::cmp::Ordering::Less
+        );
     }
 
     #[test]
