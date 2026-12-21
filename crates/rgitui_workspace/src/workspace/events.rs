@@ -2228,6 +2228,23 @@ pub(super) fn subscribe_sidebar(
                     cx,
                 );
             }
+            SidebarEvent::BranchUpdate(name) => {
+                let name = name.clone();
+                let worktree_path = this.effective_worktree_path(cx);
+                let local_changes = Workspace::pull_local_changes_setting(cx);
+                // A checked-out branch is updated by pulling from its upstream;
+                // any other branch is fetched and fast-forwarded in place.
+                let is_current = project.read(cx).head_branch_at(&worktree_path).as_deref()
+                    == Some(name.as_str());
+                project.update(cx, |proj, cx| {
+                    if is_current {
+                        proj.pull_default_at(local_changes, &worktree_path, cx)
+                            .detach();
+                    } else {
+                        proj.update_branch_at(&name, &worktree_path, cx).detach();
+                    }
+                });
+            }
             SidebarEvent::MergeBranch(name) => {
                 let name = name.clone();
                 project.update(cx, |proj, cx| {

@@ -685,6 +685,9 @@ pub struct RebasePlanEntry {
 pub enum GitOperationKind {
     Fetch,
     Pull,
+    /// Syncing a local branch with its upstream from the branch list, without
+    /// checking it out.
+    UpdateBranch,
     Push,
     /// A push with `--force`. Kept apart from [`GitOperationKind::Push`] so a
     /// retry repeats the push the user confirmed rather than a plain one.
@@ -749,6 +752,7 @@ impl GitOperationKind {
         match self {
             GitOperationKind::Fetch => msg!("git.operation.fetch"),
             GitOperationKind::Pull => msg!("git.operation.pull"),
+            GitOperationKind::UpdateBranch => msg!("git.operation.update_branch"),
             GitOperationKind::Push => msg!("git.operation.push"),
             GitOperationKind::ForcePush => msg!("git.operation.force_push"),
             GitOperationKind::Checkout => msg!("git.operation.checkout"),
@@ -1105,6 +1109,10 @@ mod tests {
     fn git_operation_kind_name() {
         assert_eq!(GitOperationKind::Fetch.name().english(), "Fetch");
         assert_eq!(GitOperationKind::Pull.name().english(), "Pull");
+        assert_eq!(
+            GitOperationKind::UpdateBranch.name().english(),
+            "Update branch"
+        );
         assert_eq!(GitOperationKind::Push.name().english(), "Push");
         assert_eq!(GitOperationKind::ForcePush.name().english(), "Force push");
         assert_eq!(GitOperationKind::Checkout.name().english(), "Checkout");

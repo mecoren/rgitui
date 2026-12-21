@@ -40,6 +40,9 @@ pub enum SidebarEvent {
     BranchDelete(String),
     BranchRename(String),
     BranchCopyName(String),
+    /// Sync the selected local branch with its upstream: the checked-out
+    /// branch pulls, any other branch is fetched and fast-forwarded.
+    BranchUpdate(String),
     MergeBranch(String),
     RemoteFetch(String),
     RemotePull(String),
@@ -2393,6 +2396,7 @@ enum RowMenuTarget {
     Branch {
         name: String,
         is_head: bool,
+        has_upstream: bool,
     },
     Remote {
         name: String,
@@ -2456,7 +2460,11 @@ impl RowMenuTarget {
     /// entries come last, below a separator, as in the hover actions.
     fn items(&self) -> Vec<Option<RowMenuItem>> {
         match self {
-            RowMenuTarget::Branch { name, is_head } => {
+            RowMenuTarget::Branch {
+                name,
+                is_head,
+                has_upstream,
+            } => {
                 let copy = RowMenuItem::new(
                     IconName::Copy,
                     t!("sidebar.copy_branch.tooltip"),
@@ -2467,9 +2475,19 @@ impl RowMenuTarget {
                     t!("sidebar.review_changes"),
                     SidebarEvent::BranchReview(name.clone()),
                 );
+                let update = if *has_upstream {
+                    RowMenuItem::new(
+                        IconName::ArrowDown,
+                        t!("sidebar.update_branch"),
+                        SidebarEvent::BranchUpdate(name.clone()),
+                    )
+                } else {
+                    None
+                };
                 if *is_head {
                     return vec![
                         review,
+                        update,
                         RowMenuItem::new(
                             IconName::Edit,
                             t!("sidebar.rename_branch.tooltip"),
@@ -2490,6 +2508,7 @@ impl RowMenuTarget {
                         t!("sidebar.merge_branch.tooltip"),
                         SidebarEvent::MergeBranch(name.clone()),
                     ),
+                    update,
                     RowMenuItem::new(
                         IconName::Edit,
                         t!("sidebar.rename_branch.tooltip"),
@@ -3431,6 +3450,12 @@ impl Sidebar {
     ) -> gpui::Stateful<gpui::Div> {
         let name: SharedString = branch.name.clone().into();
         let is_head = branch.is_head;
+        // Remote-tracking upstreams are named `<remote>/<branch>`; a local
+        // upstream has no remote to fetch from.
+        let has_upstream = branch
+            .upstream
+            .as_deref()
+            .is_some_and(|upstream| upstream.contains('/'));
         let upstream: SharedString = match &branch.upstream {
             Some(upstream) => t!("sidebar.branch.tracks", upstream = upstream),
             None => t!("sidebar.branch.no_upstream"),
@@ -3557,6 +3582,7 @@ impl Sidebar {
                             RowMenuTarget::Branch {
                                 name: menu_name.to_string(),
                                 is_head,
+                                has_upstream,
                             },
                             event.position,
                             cx,
@@ -5412,19 +5438,79 @@ mod tests {
 
     #[test]
     fn the_current_branch_menu_offers_no_checkout_merge_or_delete() {
-        let items = RowMenuTarget::Branch {
-            name: "main".into(),
-            is_head: true,
-        }
-        .items();
-        let events: Vec<SidebarEvent> = items.into_iter().flatten().map(|i| i.event).collect();
+        let menu = |has_upstream| {
+            RowMenuTarget::Branch {
+                name: "main".into(),
+                is_head: true,
+                has_upstream,
+            }
+            .items()
+            .into_iter()
+            .flatten()
+            .map(|i| i.event)
+            .collect::<Vec<_>>()
+        };
         assert_eq!(
-            events,
+            menu(false),
             vec![
                 SidebarEvent::BranchReview("main".into()),
                 SidebarEvent::BranchRename("main".into()),
                 SidebarEvent::BranchCopyName("main".into()),
             ]
+        );
+        assert_eq!(
+            menu(true),
+            vec![
+                SidebarEvent::BranchReview("main".into()),
+                SidebarEvent::BranchUpdate("main".into()),
+                SidebarEvent::BranchRename("main".into()),
+                SidebarEvent::BranchCopyName("main".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_non_current_branch_menu_offers_update_only_when_it_tracks_an_upstream() {
+        let menu = |has_upstream| {
+            RowMenuTarget::Branch {
+                name: "feature".into(),
+                is_head: false,
+                has_upstream,
+            }
+            .items()
+            .into_iter()
+            .map(|item| item.map(|item| item.event))
+            .collect::<Vec<_>>()
+        };
+        let with_upstream = menu(true);
+        assert_eq!(
+            with_upstream,
+            vec![
+                Some(SidebarEvent::BranchReview("feature".into())),
+                Some(SidebarEvent::BranchCheckout("feature".into())),
+                Some(SidebarEvent::MergeBranch("feature".into())),
+                Some(SidebarEvent::BranchUpdate("feature".into())),
+                Some(SidebarEvent::BranchRename("feature".into())),
+                Some(SidebarEvent::BranchCopyName("feature".into())),
+                None,
+                Some(SidebarEvent::BranchDelete("feature".into())),
+            ]
+        );
+        let without_upstream = menu(false);
+        assert!(
+            !without_upstream
+                .iter()
+                .flatten()
+                .any(|event| matches!(event, SidebarEvent::BranchUpdate(_))),
+            "a branch with no upstream has nothing to update from"
+        );
+        assert_eq!(
+            without_upstream
+                .iter()
+                .flatten()
+                .filter(|event| matches!(event, SidebarEvent::BranchDelete(_)))
+                .count(),
+            1
         );
     }
 
@@ -5476,6 +5562,7 @@ mod tests {
             RowMenuTarget::Branch {
                 name: "topic".into(),
                 is_head: false,
+                has_upstream: true,
             },
             RowMenuTarget::Remote {
                 name: "origin".into(),

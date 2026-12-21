@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use git2::Repository;
 use gpui::{AsyncApp, Context, Task, WeakEntity};
 use rgitui_i18n::{msg, msgp, Message};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::progress::NetworkProgress;
 use crate::types::*;
@@ -17,8 +17,8 @@ use super::autostash::{pending_autostash, AutostashRestore};
 use super::local_ops::format_path_list;
 use super::proxy::NetworkProxyState;
 use super::{
-    head_branch_name, pull_target, push_target, repo_has_worktree_changes, GitProject,
-    GitProjectEvent, RefreshData,
+    head_branch_name, parse_remote_tracking_ref, pull_target, push_target,
+    repo_has_worktree_changes, GitProject, GitProjectEvent, RefreshData,
 };
 
 /// Open the repository handle for a specific working tree. Network operations
@@ -447,6 +447,287 @@ fn rename_remote_branch(
     Ok(created)
 }
 
+/// How a non-current branch ended up after its upstream was fetched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdateBranchOutcome {
+    /// The branch was behind upstream and its ref moved forward.
+    FastForwarded { incoming: usize },
+    /// Already level with upstream, or ahead of it; nothing moved.
+    UpToDate { ahead: usize },
+}
+
+#[derive(Debug)]
+struct UpdateBranchReport {
+    remote: String,
+    remote_branch: String,
+    outcome: UpdateBranchOutcome,
+}
+
+/// A branch update that stopped. A fetch failure may succeed on a retry; a
+/// branch that has diverged, has no upstream, or is checked out here will
+/// fail the same way however often it is tried.
+#[derive(Debug)]
+struct UpdateBranchFailure {
+    error: anyhow::Error,
+    retryable: bool,
+}
+
+impl UpdateBranchFailure {
+    fn terminal(error: anyhow::Error) -> Self {
+        Self {
+            error,
+            retryable: false,
+        }
+    }
+}
+
+impl From<anyhow::Error> for UpdateBranchFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::terminal(error)
+    }
+}
+
+impl From<git2::Error> for UpdateBranchFailure {
+    fn from(error: git2::Error) -> Self {
+        Self::terminal(anyhow::Error::from(error))
+    }
+}
+
+/// The upstream remote and remote branch a local branch tracks, if any.
+fn branch_upstream(repo: &Repository, branch_name: &str) -> Option<(String, String)> {
+    let branch = repo
+        .find_branch(branch_name, git2::BranchType::Local)
+        .ok()?;
+    let upstream = branch.upstream().ok()?;
+    let name = upstream.name().ok().flatten()?;
+    parse_remote_tracking_ref(name)
+}
+
+/// The local branch checked out at `path`, or `None` when the folder is gone,
+/// cannot be opened, or has a detached HEAD.
+fn worktree_head_branch(path: &Path) -> Option<String> {
+    Repository::open(path)
+        .ok()
+        .and_then(|repo| head_branch_name(&repo).ok())
+}
+
+/// Find the worktree, including the main checkout, that has `branch` checked
+/// out. Moving a branch ref while any worktree has it checked out would leave
+/// that worktree's HEAD and files out of step, so the caller has to fast-forward
+/// there with git instead.
+fn worktree_checked_out_branch(repo_path: &Path, branch: &str) -> Option<PathBuf> {
+    let repo = Repository::open(repo_path).ok()?;
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(workdir) = repo.workdir() {
+        candidates.push(workdir.to_path_buf());
+    }
+    // Opening a linked worktree puts the main checkout at the parent of the
+    // common git directory. That is only a guess, so it counts only when the
+    // candidate opens a checkout sharing this repository's common git dir.
+    let common_dir = repo.commondir().to_path_buf();
+    if common_dir != repo.path() {
+        if let Some(main_workdir) = common_dir
+            .parent()
+            .and_then(|candidate| Repository::open(candidate).ok())
+            .filter(|main| main.commondir() == common_dir)
+            .and_then(|main| main.workdir().map(Path::to_path_buf))
+        {
+            candidates.push(main_workdir);
+        }
+    }
+    if let Ok(names) = repo.worktrees() {
+        for name in names.iter().filter_map(|name| name.ok().flatten()) {
+            if let Ok(worktree) = repo.find_worktree(name) {
+                candidates.push(worktree.path().to_path_buf());
+            }
+        }
+    }
+    candidates.sort();
+    candidates.dedup();
+    candidates
+        .into_iter()
+        .find(|path| path.is_dir() && worktree_head_branch(path).as_deref() == Some(branch))
+}
+
+/// Fast-forward the branch checked out at `path` with git itself, so the
+/// worktree's HEAD, index and files move together. A dirty worktree that the
+/// incoming commits would overwrite is refused by git without losing anything.
+fn fast_forward_checked_out_worktree(path: &Path, target: git2::Oid) -> Result<()> {
+    let target = target.to_string();
+    let output = super::git_command()
+        .current_dir(path)
+        .args(["merge", "--ff-only", target.as_str()])
+        .output()
+        .with_context(|| format!("Failed to run git merge in {}", path.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let detail = match (stderr.is_empty(), stdout.is_empty()) {
+        (false, true) => stderr,
+        (true, false) => stdout,
+        (false, false) => format!("{stderr}\n{stdout}"),
+        (true, true) => format!(
+            "git merge --ff-only failed in {} with {}",
+            path.display(),
+            output.status
+        ),
+    };
+    anyhow::bail!(detail)
+}
+
+/// Compare a non-current local branch with its refreshed upstream and apply a
+/// fast-forward when the branch is behind.
+fn apply_branch_update(
+    worktree_path: &Path,
+    branch_name: &str,
+    remote: &str,
+    remote_branch: &str,
+) -> Result<UpdateBranchOutcome, UpdateBranchFailure> {
+    let repo = open_worktree_repo(worktree_path)?;
+    let local_oid = repo
+        .find_branch(branch_name, git2::BranchType::Local)
+        .ok()
+        .and_then(|branch| branch.get().target())
+        .ok_or_else(|| {
+            UpdateBranchFailure::terminal(error(msg!(
+                "git.error.branch_not_found",
+                branch = branch_name
+            )))
+        })?;
+    let upstream_ref = format!("refs/remotes/{remote}/{remote_branch}");
+    let upstream_oid = repo
+        .find_reference(&upstream_ref)
+        .ok()
+        .and_then(|reference| reference.target())
+        .ok_or_else(|| {
+            UpdateBranchFailure::terminal(error(msg!(
+                "git.error.update_branch_upstream_missing",
+                remote = remote,
+                remote_branch = remote_branch
+            )))
+        })?;
+
+    if local_oid == upstream_oid {
+        return Ok(UpdateBranchOutcome::UpToDate { ahead: 0 });
+    }
+    let (ahead_local, behind_local) = repo.graph_ahead_behind(local_oid, upstream_oid)?;
+    if ahead_local > 0 && behind_local > 0 {
+        return Err(UpdateBranchFailure::terminal(error(msg!(
+            "git.error.update_branch_diverged",
+            branch = branch_name,
+            remote = remote,
+            remote_branch = remote_branch,
+            ahead = ahead_local,
+            behind = behind_local
+        ))));
+    }
+    if behind_local == 0 {
+        return Ok(UpdateBranchOutcome::UpToDate { ahead: ahead_local });
+    }
+
+    match worktree_checked_out_branch(worktree_path, branch_name) {
+        Some(path) => {
+            drop(repo);
+            fast_forward_checked_out_worktree(&path, upstream_oid)?;
+        }
+        None => {
+            let mut reference = repo.find_reference(&format!("refs/heads/{branch_name}"))?;
+            reference.set_target(
+                upstream_oid,
+                &format!("update branch: fast-forward to '{remote}/{remote_branch}'"),
+            )?;
+        }
+    }
+    Ok(UpdateBranchOutcome::FastForwarded {
+        incoming: behind_local,
+    })
+}
+
+/// Fetch the upstream of `branch_name` and fast-forward the branch to it when
+/// that is possible without a checkout.
+fn update_branch(
+    worktree_path: &Path,
+    branch_name: &str,
+    progress: &NetworkProgress,
+    proxy: &NetworkProxyState,
+) -> (Result<UpdateBranchReport, UpdateBranchFailure>, bool) {
+    if let Err(error) = validate_branch_name(branch_name) {
+        return (Err(UpdateBranchFailure::terminal(error)), false);
+    }
+    let (remote, remote_branch) = match open_worktree_repo(worktree_path) {
+        Ok(repo) => {
+            if repo
+                .find_branch(branch_name, git2::BranchType::Local)
+                .is_err()
+            {
+                return (
+                    Err(UpdateBranchFailure::terminal(error(msg!(
+                        "git.error.branch_not_found",
+                        branch = branch_name
+                    )))),
+                    false,
+                );
+            }
+            // The workspace routes the checked-out branch to Pull, so reaching
+            // here on it means the branch changed hands underneath us; never
+            // move a branch this worktree has checked out.
+            if head_branch_name(&repo).ok().as_deref() == Some(branch_name) {
+                return (
+                    Err(UpdateBranchFailure::terminal(error(msg!(
+                        "git.error.update_branch_is_current",
+                        branch = branch_name
+                    )))),
+                    false,
+                );
+            }
+            match branch_upstream(&repo, branch_name) {
+                Some(upstream) => upstream,
+                None => {
+                    return (
+                        Err(UpdateBranchFailure::terminal(error(msg!(
+                            "git.error.update_branch_no_upstream",
+                            branch = branch_name
+                        )))),
+                        false,
+                    )
+                }
+            }
+        }
+        Err(error) => return (Err(UpdateBranchFailure::terminal(error)), false),
+    };
+    if let Err(error) =
+        validate_remote_name(&remote).and_then(|()| validate_branch_name(&remote_branch))
+    {
+        return (Err(UpdateBranchFailure::terminal(error)), false);
+    }
+
+    let (fetch_result, proxy_failed) =
+        run_fetch_with_proxy(worktree_path, &remote, progress, proxy);
+    if let Err(error) = fetch_result {
+        return (
+            Err(UpdateBranchFailure {
+                error,
+                retryable: true,
+            }),
+            proxy_failed,
+        );
+    }
+    let outcome = match apply_branch_update(worktree_path, branch_name, &remote, &remote_branch) {
+        Ok(outcome) => outcome,
+        Err(failure) => return (Err(failure), proxy_failed),
+    };
+    (
+        Ok(UpdateBranchReport {
+            remote,
+            remote_branch,
+            outcome,
+        }),
+        proxy_failed,
+    )
+}
+
 impl GitProject {
     pub fn fetch_default_at(
         &mut self,
@@ -841,6 +1122,139 @@ impl GitProject {
                                 error_message(&failure.error),
                                 (true, failure.blocked_by_local_changes),
                                 failure_of(&failure.error),
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                    Ok(())
+                })
+            })?
+        })
+    }
+
+    /// Update a local branch from its upstream remote branch without checking
+    /// it out: fetch upstream, then fast-forward the branch when it can.
+    ///
+    /// The caller routes a branch checked out in `worktree_path` to the pull
+    /// path instead; this covers every other local branch, including one checked
+    /// out in another worktree (fast-forwarded there with git). A branch that
+    /// has diverged from its upstream is left alone and reported as an error.
+    pub fn update_branch_at(
+        &mut self,
+        branch_name: &str,
+        worktree_path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        log::info!(
+            "update_branch: branch={} worktree={}",
+            branch_name,
+            worktree_path.display()
+        );
+        let branch_name = branch_name.to_string();
+        let task_branch_name = branch_name.clone();
+        let task_worktree_path = worktree_path.to_path_buf();
+        let refresh = self.operation_refresh(worktree_path);
+        let progress = NetworkProgress::new();
+        let task_progress = progress.clone();
+        let proxy = self.network_proxy.clone();
+        let operation_id = self.begin_network_operation(
+            GitOperationKind::UpdateBranch,
+            msg!("git.update_branch.running", branch = &branch_name),
+            None,
+            Some(branch_name.clone()),
+            worktree_path,
+            progress,
+            cx,
+        );
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result: (
+                Result<(UpdateBranchReport, RefreshData), UpdateBranchFailure>,
+                bool,
+            ) = cx
+                .background_executor()
+                .spawn(async move {
+                    let (update_result, proxy_failed) = update_branch(
+                        &task_worktree_path,
+                        &task_branch_name,
+                        &task_progress,
+                        &proxy,
+                    );
+                    let result = update_result.and_then(|report| {
+                        let data = refresh.gather()?;
+                        Ok((report, data))
+                    });
+                    (result, proxy_failed)
+                })
+                .await;
+
+            cx.update(|cx| {
+                this.update(cx, |this, cx| {
+                    let (result, proxy_failed) = result;
+                    if proxy_failed {
+                        this.network_proxy.mark_proxy_failed();
+                    }
+                    match result {
+                        Ok((report, data)) => {
+                            this.apply_operation_refresh(data, cx);
+                            match report.outcome {
+                                UpdateBranchOutcome::FastForwarded { incoming } => {
+                                    this.complete_op(
+                                        operation_id,
+                                        GitOperationKind::UpdateBranch,
+                                        msg!(
+                                            "git.update_branch.done",
+                                            branch = &branch_name,
+                                            remote = &report.remote,
+                                            remote_branch = &report.remote_branch
+                                        ),
+                                        (
+                                            Some(msgp!(
+                                                "git.update_branch.fast_forward_detail",
+                                                incoming,
+                                                remote = &report.remote,
+                                                remote_branch = &report.remote_branch
+                                            )),
+                                            Some(report.remote),
+                                            Some(branch_name.clone()),
+                                        ),
+                                        cx,
+                                    );
+                                }
+                                UpdateBranchOutcome::UpToDate { ahead } => {
+                                    let details = if ahead > 0 {
+                                        msgp!("git.update_branch.ahead_detail", ahead)
+                                    } else {
+                                        msg!("git.update_branch.up_to_date_detail")
+                                    };
+                                    this.complete_op(
+                                        operation_id,
+                                        GitOperationKind::UpdateBranch,
+                                        msg!(
+                                            "git.update_branch.up_to_date",
+                                            branch = &branch_name,
+                                            remote = &report.remote,
+                                            remote_branch = &report.remote_branch
+                                        ),
+                                        (
+                                            Some(details),
+                                            Some(report.remote),
+                                            Some(branch_name.clone()),
+                                        ),
+                                        cx,
+                                    );
+                                }
+                            }
+                            cx.emit(GitProjectEvent::RefsChanged);
+                        }
+                        Err(failure) => {
+                            log::error!("Update branch failed: {}", failure.error);
+                            this.fail_op_with_error(
+                                operation_id,
+                                GitOperationKind::UpdateBranch,
+                                msg!("git.update_branch.failed", branch = &branch_name),
+                                &failure.error,
+                                (None, Some(branch_name.clone()), failure.retryable),
                                 cx,
                             );
                         }
@@ -2030,5 +2444,199 @@ mod tests {
                 .target(),
             Some(oid)
         );
+    }
+
+    /// The checkout has `main` checked out and a local `feature` tracking the
+    /// remote's `feature` branch, both at the base commit.
+    fn checkout_with_tracked_feature() -> (TempRepo, TempRepo) {
+        let (remote, checkout) = remote_and_checkout(false);
+        git(&remote, &["branch", "feature"]);
+        git(&checkout, &["fetch", "origin"]);
+        git(
+            &checkout,
+            &["branch", "--track", "feature", "origin/feature"],
+        );
+        (remote, checkout)
+    }
+
+    /// Commit a file on `branch` and leave `main` checked out again, using git
+    /// itself so the libgit2 handle the fixture holds stays untouched.
+    fn commit_on_then_return(
+        repo: &TempRepo,
+        branch: &str,
+        file: &str,
+        contents: &str,
+        message: &str,
+    ) {
+        git(repo, &["checkout", branch]);
+        repo.write_file(file, contents);
+        git(repo, &["add", file]);
+        git(
+            repo,
+            &["-c", "commit.gpgSign=false", "commit", "-m", message],
+        );
+        git(repo, &["checkout", "main"]);
+    }
+
+    fn update_branch_for(
+        checkout: &TempRepo,
+        branch: &str,
+    ) -> (Result<UpdateBranchReport, UpdateBranchFailure>, bool) {
+        update_branch(
+            checkout.path(),
+            branch,
+            &NetworkProgress::new(),
+            &NetworkProxyState::default(),
+        )
+    }
+
+    #[test]
+    fn updating_a_non_current_branch_fast_forwards_it_without_touching_the_checkout() {
+        let (remote, checkout) = checkout_with_tracked_feature();
+        let before_main = checkout.head_oid();
+        let before_shared = read(&checkout, "shared.txt");
+        let theirs = BASE.replace("one", "theirs");
+        commit_on_then_return(&remote, "feature", "shared.txt", &theirs, "their change");
+        let feature_tip = git(&remote, &["rev-parse", "feature"]);
+
+        let (result, proxy_failed) = update_branch_for(&checkout, "feature");
+
+        let report = result.expect("the branch should fast-forward");
+        assert!(!proxy_failed);
+        assert_eq!(report.remote, "origin");
+        assert_eq!(report.remote_branch, "feature");
+        assert_eq!(
+            report.outcome,
+            UpdateBranchOutcome::FastForwarded { incoming: 1 }
+        );
+        assert_eq!(git(&checkout, &["rev-parse", "feature"]), feature_tip);
+        assert_eq!(
+            git(&checkout, &["symbolic-ref", "--short", "HEAD"]),
+            "main",
+            "the checked-out branch must not change"
+        );
+        assert_eq!(checkout.head_oid(), before_main);
+        assert_eq!(
+            read(&checkout, "shared.txt"),
+            before_shared,
+            "the working tree must not be touched"
+        );
+    }
+
+    #[test]
+    fn updating_a_branch_level_with_its_upstream_moves_nothing() {
+        let (_remote, checkout) = checkout_with_tracked_feature();
+        let before = git(&checkout, &["rev-parse", "feature"]);
+
+        let (result, _) = update_branch_for(&checkout, "feature");
+
+        assert_eq!(
+            result.expect("level branch should be up to date").outcome,
+            UpdateBranchOutcome::UpToDate { ahead: 0 }
+        );
+        assert_eq!(git(&checkout, &["rev-parse", "feature"]), before);
+    }
+
+    #[test]
+    fn updating_a_branch_ahead_of_its_upstream_reports_the_lead_without_moving_it() {
+        let (_remote, checkout) = checkout_with_tracked_feature();
+        commit_on_then_return(&checkout, "feature", "local.txt", "ours\n", "local work");
+        let before = git(&checkout, &["rev-parse", "feature"]);
+
+        let (result, _) = update_branch_for(&checkout, "feature");
+
+        assert_eq!(
+            result.expect("ahead branch should be up to date").outcome,
+            UpdateBranchOutcome::UpToDate { ahead: 1 }
+        );
+        assert_eq!(git(&checkout, &["rev-parse", "feature"]), before);
+    }
+
+    #[test]
+    fn updating_a_diverged_branch_fails_without_moving_it() {
+        let (remote, checkout) = checkout_with_tracked_feature();
+        commit_on_then_return(&checkout, "feature", "local.txt", "ours\n", "local work");
+        commit_on_then_return(
+            &remote,
+            "feature",
+            "shared.txt",
+            &BASE.replace("one", "theirs"),
+            "their change",
+        );
+        let before = git(&checkout, &["rev-parse", "feature"]);
+
+        let (result, _) = update_branch_for(&checkout, "feature");
+
+        let failure = result.expect_err("a diverged branch cannot be fast-forwarded");
+        let text = error_message(&failure.error).english();
+        assert!(text.contains("diverged"), "got {text:?}");
+        assert!(text.contains("1 local, 1 remote"), "got {text:?}");
+        assert!(!failure.retryable, "retrying cannot undo a divergence");
+        assert_eq!(git(&checkout, &["rev-parse", "feature"]), before);
+    }
+
+    #[test]
+    fn updating_a_branch_with_no_upstream_is_refused() {
+        let (_remote, checkout) = remote_and_checkout(false);
+        git(&checkout, &["branch", "local-only"]);
+
+        let (result, _) = update_branch_for(&checkout, "local-only");
+
+        let failure = result.expect_err("a branch with no upstream has nothing to update from");
+        let text = error_message(&failure.error).english();
+        assert!(text.contains("no upstream"), "got {text:?}");
+        assert!(!failure.retryable);
+    }
+
+    #[test]
+    fn updating_a_branch_whose_upstream_was_deleted_reports_the_missing_upstream() {
+        let (remote, checkout) = checkout_with_tracked_feature();
+        git(&remote, &["branch", "-D", "feature"]);
+        let before = git(&checkout, &["rev-parse", "feature"]);
+
+        let (result, _) = update_branch_for(&checkout, "feature");
+
+        let failure = result.expect_err("the pruned upstream leaves nothing to update from");
+        let text = error_message(&failure.error).english();
+        assert!(text.contains("origin/feature"), "got {text:?}");
+        assert!(!failure.retryable);
+        assert_eq!(git(&checkout, &["rev-parse", "feature"]), before);
+    }
+
+    #[test]
+    fn updating_a_branch_checked_out_in_another_worktree_fast_forwards_there() {
+        let (remote, checkout) = checkout_with_tracked_feature();
+        let worktree_path = checkout.path().join("feature-wt");
+        let worktree_arg = worktree_path.to_string_lossy().to_string();
+        git(&checkout, &["worktree", "add", &worktree_arg, "feature"]);
+        let theirs = BASE.replace("one", "theirs");
+        commit_on_then_return(&remote, "feature", "shared.txt", &theirs, "their change");
+        let feature_tip = git(&remote, &["rev-parse", "feature"]);
+
+        let (result, _) = update_branch_for(&checkout, "feature");
+
+        let report = result.expect("the branch should fast-forward in its worktree");
+        assert_eq!(
+            report.outcome,
+            UpdateBranchOutcome::FastForwarded { incoming: 1 }
+        );
+        assert_eq!(git(&checkout, &["rev-parse", "feature"]), feature_tip);
+        assert_eq!(
+            std::fs::read_to_string(worktree_path.join("shared.txt")).expect("worktree file"),
+            theirs,
+            "the worktree that checks the branch out must move with it"
+        );
+    }
+
+    #[test]
+    fn updating_the_checked_out_branch_here_is_refused_by_the_helper() {
+        let (_remote, checkout) = remote_and_checkout(false);
+
+        let (result, _) = update_branch_for(&checkout, "main");
+
+        let failure = result.expect_err("the checked-out branch belongs to the pull path");
+        let text = error_message(&failure.error).english();
+        assert!(text.contains("working tree"), "got {text:?}");
+        assert!(!failure.retryable);
     }
 }

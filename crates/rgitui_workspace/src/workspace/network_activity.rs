@@ -137,8 +137,12 @@ impl RepoNetworkState {
                 if automatic {
                     self.auto_fetch_id = None;
                 }
-                if matches!(kind, GitOperationKind::Fetch | GitOperationKind::Pull)
-                    || kind.is_push()
+                if matches!(
+                    kind,
+                    GitOperationKind::Fetch
+                        | GitOperationKind::Pull
+                        | GitOperationKind::UpdateBranch
+                ) || kind.is_push()
                 {
                     self.credentials_rejected = false;
                     self.failure_reported = false;

@@ -595,7 +595,9 @@ impl Workspace {
                 });
                 if matches!(
                     update.kind,
-                    GitOperationKind::Fetch | GitOperationKind::Pull
+                    GitOperationKind::Fetch
+                        | GitOperationKind::Pull
+                        | GitOperationKind::UpdateBranch
                 ) {
                     self.note_fetched(project);
                 }
@@ -706,7 +708,14 @@ impl Workspace {
         if let Some(toolbar) = toolbar {
             toolbar.update(cx, |tb, cx| {
                 tb.set_fetching(is_running && update.kind == GitOperationKind::Fetch, cx);
-                tb.set_pulling(is_running && update.kind == GitOperationKind::Pull, cx);
+                tb.set_pulling(
+                    is_running
+                        && matches!(
+                            update.kind,
+                            GitOperationKind::Pull | GitOperationKind::UpdateBranch
+                        ),
+                    cx,
+                );
                 tb.set_pushing(is_running && update.kind.is_push(), cx);
             });
         }
@@ -1133,6 +1142,22 @@ impl Workspace {
                     proj.pull_default_at(local_changes, &worktree_path, cx)
                         .detach();
                     true
+                }
+            }
+            GitOperationKind::UpdateBranch => {
+                if let Some(branch_name) = update.branch_name.as_deref() {
+                    let is_current =
+                        proj.head_branch_at(&worktree_path).as_deref() == Some(branch_name);
+                    if is_current {
+                        proj.pull_default_at(local_changes, &worktree_path, cx)
+                            .detach();
+                    } else {
+                        proj.update_branch_at(branch_name, &worktree_path, cx)
+                            .detach();
+                    }
+                    true
+                } else {
+                    false
                 }
             }
             GitOperationKind::Push | GitOperationKind::ForcePush => {
