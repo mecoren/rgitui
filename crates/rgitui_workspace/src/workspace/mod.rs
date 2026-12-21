@@ -666,6 +666,9 @@ impl Workspace {
             right_panel_bounds: Bounds::default(),
             right_tab_scroll: gpui::ScrollHandle::new(),
             project_tab_scroll: gpui::ScrollHandle::new(),
+            project_tab_overflow: std::rc::Rc::new(std::cell::RefCell::new(
+                ProjectTabOverflow::default(),
+            )),
         };
         layout.apply(&layout_settings);
 
@@ -746,6 +749,7 @@ impl Workspace {
                 initial_focus_taken: false,
                 home_focus: cx.focus_handle(),
                 background_tasks_focus: cx.focus_handle(),
+                project_tabs_focus: cx.focus_handle(),
                 crash_recovery_available: false,
                 crash_recovery_shown: false,
             },

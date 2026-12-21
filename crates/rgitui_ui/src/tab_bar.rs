@@ -543,6 +543,7 @@ pub struct TabBar {
     tabs: SmallVec<[AnyElement; 4]>,
     end_slot: Option<AnyElement>,
     scroll: Option<ScrollHandle>,
+    wrap: bool,
 }
 
 impl Default for TabBar {
@@ -557,6 +558,7 @@ impl TabBar {
             tabs: SmallVec::new(),
             end_slot: None,
             scroll: None,
+            wrap: false,
         }
     }
 
@@ -578,10 +580,39 @@ impl TabBar {
         self.scroll = Some(scroll);
         self
     }
+
+    /// Flow the tabs onto as many rows as they need instead of keeping them
+    /// on one scrolling row. The bar grows with its rows; no scrollbar or
+    /// horizontal scrolling is drawn.
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
+        self
+    }
 }
 
 impl RenderOnce for TabBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.wrap {
+            let colors = cx.colors();
+            let mut bar = div()
+                .id("project-tab-bar")
+                .relative()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .w_full()
+                .px(px(4.))
+                .py(px(4.))
+                .gap(px(4.))
+                .bg(colors.tab_bar_background)
+                .children(self.tabs);
+            if let Some(end) = self.end_slot {
+                bar = bar.child(div().h_flex().flex_shrink_0().child(end));
+            }
+            return bar.into_any_element();
+        }
+
         let scroll_hover = window.use_keyed_state(
             ElementId::Name("project-tab-bar-scroll-hover".into()),
             cx,
@@ -656,6 +687,7 @@ impl RenderOnce for TabBar {
                     .track_hover(scrollbar_hover),
             ),
         )
+        .into_any_element()
     }
 }
 
@@ -735,6 +767,68 @@ mod tests {
         assert!(
             offset < px(0.),
             "the strip should have scrolled: {offset:?}"
+        );
+    }
+
+    #[test]
+    fn wrapped_tabs_grow_the_bar_to_fit_their_rows() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use gpui::{canvas, div, Context, IntoElement, ParentElement, Render, Window};
+        use rgitui_test_support::ViewTest;
+
+        struct Page {
+            wrap: bool,
+            below_top: Rc<Cell<f32>>,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut bar = TabBar::new();
+                if self.wrap {
+                    bar = bar.wrap();
+                }
+                for index in 0..10 {
+                    bar = bar.tab(Tab::new(
+                        ElementId::NamedInteger("wrapped-tab".into(), index),
+                        SharedString::from(format!("repository-name-{index}")),
+                    ));
+                }
+                let below_top = self.below_top.clone();
+                div()
+                    .size_full()
+                    .v_flex()
+                    .child(div().w(px(200.)).child(bar))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| below_top.set(f32::from(bounds.top())),
+                            |_, _, _, _| {},
+                        )
+                        .h(px(10.))
+                        .w_full(),
+                    )
+            }
+        }
+
+        let mut single = ViewTest::open(|_, _| Page {
+            wrap: false,
+            below_top: Rc::new(Cell::new(0.)),
+        });
+        single.draw();
+        let single_top = single.read(|page, _| page.below_top.get());
+
+        let mut wrapped = ViewTest::open(|_, _| Page {
+            wrap: true,
+            below_top: Rc::new(Cell::new(0.)),
+        });
+        wrapped.draw();
+        let wrapped_top = wrapped.read(|page, _| page.below_top.get());
+
+        assert_eq!(single_top, TAB_BAR_HEIGHT);
+        assert!(
+            wrapped_top > TAB_BAR_HEIGHT * 2.,
+            "tabs should wrap onto several rows: single={single_top}, wrapped={wrapped_top}"
         );
     }
 }

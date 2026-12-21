@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{Bounds, Entity, EntityId, FocusHandle, Pixels, WeakEntity, WeakFocusHandle};
 use rgitui_git::GitOperationUpdate;
 
@@ -30,6 +33,34 @@ impl PanelVisibility {
     };
 }
 
+/// Which repository tabs a single-row strip clips, and whether the list behind
+/// its right-hand button is open. Transient UI state, never persisted.
+#[derive(Default)]
+pub(crate) struct ProjectTabOverflow {
+    /// Indices of tabs not fully visible in the strip, in tab order.
+    pub hidden: Vec<usize>,
+    /// Whether the hidden-tabs popover is open.
+    pub menu_open: bool,
+    /// Whether the pointer is over the popover's trigger button. A press on
+    /// the trigger closes the popover through the button itself, so the
+    /// popover's outside-press handler must leave that press alone.
+    pub trigger_hovered: bool,
+    /// Set when the list opens so the next frame focuses it, which is what
+    /// makes Escape close it instead of reaching the panel behind it.
+    pub menu_pending_focus: bool,
+}
+
+impl ProjectTabOverflow {
+    /// Forget the measured tabs and close the popover, for when the strip is
+    /// not drawn or wraps onto multiple rows instead.
+    pub fn clear(&mut self) {
+        self.hidden.clear();
+        self.menu_open = false;
+        self.trigger_hovered = false;
+        self.menu_pending_focus = false;
+    }
+}
+
 /// Layout dimensions for resizable panels.
 pub(crate) struct LayoutState {
     pub sidebar_width: f32,
@@ -57,6 +88,9 @@ pub(crate) struct LayoutState {
     /// Where the repository tab strip is scrolled, when the open repositories
     /// no longer fit across the window.
     pub project_tab_scroll: gpui::ScrollHandle,
+    /// Which repository tabs the single-row strip currently clips. Shared so
+    /// the prepaint probe can record them without re-entering the workspace.
+    pub project_tab_overflow: Rc<RefCell<ProjectTabOverflow>>,
 }
 
 impl LayoutState {
@@ -196,6 +230,8 @@ pub(crate) struct FocusState {
     pub home_focus: FocusHandle,
     /// Held by the background-task list while it is open, so Escape closes it.
     pub background_tasks_focus: FocusHandle,
+    /// Held by the hidden-tabs popover while it is open, so Escape closes it.
+    pub project_tabs_focus: FocusHandle,
     pub crash_recovery_available: bool,
     pub crash_recovery_shown: bool,
 }

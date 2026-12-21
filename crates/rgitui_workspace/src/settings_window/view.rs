@@ -571,6 +571,7 @@ pub struct SettingsView {
     pull_local_changes: PullLocalChanges,
     confirm_destructive_operations: bool,
     confirm_close_tab: bool,
+    project_tabs_single_row: bool,
     auto_check_updates: bool,
     watch_all_worktrees: bool,
     clone_proxy: CloneProxySettings,
@@ -973,6 +974,7 @@ impl SettingsView {
             pull_local_changes: settings.pull_local_changes,
             confirm_destructive_operations: settings.confirm_destructive_operations,
             confirm_close_tab: settings.confirm_close_tab,
+            project_tabs_single_row: settings.project_tabs_single_row,
             auto_check_updates: settings.auto_check_updates,
             watch_all_worktrees: settings.watch_all_worktrees,
             clone_proxy: settings.git.clone_proxy.clone(),
@@ -1025,6 +1027,7 @@ impl SettingsView {
             self.pull_local_changes = s.pull_local_changes;
             self.confirm_destructive_operations = s.confirm_destructive_operations;
             self.confirm_close_tab = s.confirm_close_tab;
+            self.project_tabs_single_row = s.project_tabs_single_row;
             self.auto_check_updates = s.auto_check_updates;
             self.watch_all_worktrees = s.watch_all_worktrees;
             self.clone_proxy = s.git.clone_proxy.clone();
@@ -1254,6 +1257,7 @@ impl SettingsView {
             state.settings_mut().confirm_destructive_operations =
                 self.confirm_destructive_operations;
             state.settings_mut().confirm_close_tab = self.confirm_close_tab;
+            state.settings_mut().project_tabs_single_row = self.project_tabs_single_row;
             state.settings_mut().auto_check_updates = self.auto_check_updates;
             state.settings_mut().watch_all_worktrees = self.watch_all_worktrees;
             state.settings_mut().git.clone_proxy = self.clone_proxy.clone();
@@ -2354,6 +2358,37 @@ impl SettingsView {
                 ),
         );
         section = section.child(confirm_tab_card);
+
+        // Single-row repository tabs card
+        let project_tabs_single_row = self.project_tabs_single_row;
+        let mut project_tabs_card = Self::setting_card(cx);
+        project_tabs_card = project_tabs_card.child(
+            div()
+                .h_flex()
+                .w_full()
+                .items_center()
+                .child(
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(Label::new(t!("settings.project_tabs_single_row.title")).title())
+                        .child(
+                            Label::new(t!("settings.project_tabs_single_row.description"))
+                                .caption()
+                                .color(Color::Muted),
+                        ),
+                )
+                .child(
+                    Switch::new("project-tabs-single-row-toggle", project_tabs_single_row)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.project_tabs_single_row = !this.project_tabs_single_row;
+                            this.save_settings(cx);
+                        })),
+                ),
+        );
+        section = section.child(project_tabs_card);
 
         // Auto-check updates card
         let auto_check_updates = self.auto_check_updates;

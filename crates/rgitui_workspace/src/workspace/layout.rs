@@ -1,14 +1,15 @@
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, px, App, ClickEvent, Context, CursorStyle, DragMoveEvent, ElementId, MouseButton,
-    MouseDownEvent, Render, SharedString, StyleRefinement, Window,
+    anchored, canvas, deferred, div, px, relative, Anchor, App, Bounds, ClickEvent, Context,
+    CursorStyle, DragMoveEvent, ElementId, MouseButton, MouseDownEvent, Pixels, Render,
+    SharedString, StyleRefinement, Window,
 };
 use rgitui_i18n::{t, tp};
 use rgitui_theme::{ActiveTheme, Color, StyledExt, UI_LINE_HEIGHT};
 use rgitui_ui::{
-    resize_handle, tab_mark, tab_mark_prepaint, tab_mark_prepaint_from_scroll, Button, ButtonSize,
-    ButtonStyle, Icon, IconButton, IconName, IconSize, Label, LabelSize, Scrollbar, Tab, TabBar,
-    Tooltip,
+    resize_handle, scrollable, tab_mark, tab_mark_prepaint, tab_mark_prepaint_from_scroll, Button,
+    ButtonSize, ButtonStyle, EnterFrom, Icon, IconButton, IconName, IconSize, Label, LabelSize,
+    MotionDuration, MotionExt, Scrollbar, Tab, TabBar, Tooltip,
 };
 
 use crate::keymap;
@@ -150,6 +151,34 @@ fn fit_side_panels(
         sidebar.map(|width| shrink(width, min_sidebar)),
         detail.map(|width| shrink(width, min_detail)),
     )
+}
+
+/// The tabs a single-row strip does not show in full, in tab order.
+///
+/// `viewport` is the strip's visible bounds, `offset` its horizontal scroll
+/// offset (negative once scrolled right), and `bounds_for_item` each tab's
+/// unscrolled layout bounds. A tab counts as hidden when any part of it lies
+/// outside the viewport, so a tab clipped at either edge is still reachable
+/// from the hidden list. Unmeasured strips report none.
+fn hidden_tab_indices(
+    tab_count: usize,
+    viewport: Bounds<Pixels>,
+    offset: gpui::Point<Pixels>,
+    bounds_for_item: impl Fn(usize) -> Option<Bounds<Pixels>>,
+) -> Vec<usize> {
+    if tab_count == 0 || viewport.size.width <= px(0.) {
+        return Vec::new();
+    }
+    (0..tab_count)
+        .filter(|&index| {
+            let Some(bounds) = bounds_for_item(index) else {
+                return false;
+            };
+            let left = bounds.left() + offset.x;
+            let right = bounds.right() + offset.x;
+            left < viewport.left() || right > viewport.right()
+        })
+        .collect()
 }
 
 /// The `font_size` setting's default, and the size at which the interface
@@ -380,6 +409,18 @@ impl Render for Workspace {
                 window.focus(&self.focus.background_tasks_focus, cx);
             }
         }
+        let focus_project_tabs = {
+            let mut overflow = self.layout.project_tab_overflow.borrow_mut();
+            if overflow.menu_pending_focus {
+                overflow.menu_pending_focus = false;
+                overflow.menu_open
+            } else {
+                false
+            }
+        };
+        if focus_project_tabs {
+            window.focus(&self.focus.project_tabs_focus, cx);
+        }
 
         // Nothing holds focus on a fresh launch. gpui dispatches an action
         // along the path from the focused node up to the root, so with no focus
@@ -484,6 +525,7 @@ impl Render for Workspace {
 
         // The home screen: with no tabs, or over them on request.
         if self.home_shown() {
+            self.layout.project_tab_overflow.borrow_mut().clear();
             // Focus stays wherever it is inside the home screen; it is only
             // claimed when nothing here has it. An overlay that has just
             // opened is left alone: the field it focused is not in the last
@@ -689,7 +731,17 @@ impl Render for Workspace {
         // the strip only appears once there is a second to switch to; Home
         // and Open Repository live in the title bar either way.
         let show_tab_bar = self.tabs.len() > 1;
+        let project_tabs_single_row = cx
+            .try_global::<rgitui_settings::SettingsState>()
+            .map(|state| state.settings().project_tabs_single_row)
+            .unwrap_or(true);
+        if !show_tab_bar || !project_tabs_single_row {
+            self.layout.project_tab_overflow.borrow_mut().clear();
+        }
         let mut tab_bar = TabBar::new().scroll(self.layout.project_tab_scroll.clone());
+        if !project_tabs_single_row {
+            tab_bar = tab_bar.wrap();
+        }
         let workspace_handle = cx.entity().downgrade();
         for (i, tab) in self.tabs.iter().enumerate() {
             let tab_name: SharedString = tab.name.clone().into();
@@ -740,6 +792,63 @@ impl Render for Workspace {
                 })),
             );
         }
+
+        // Single-row overflow: measure after the strip has laid out and keep
+        // the hidden list in step. In multi-row mode every tab is visible, so
+        // neither the trigger nor the probe is needed.
+        let project_tab_bar: Option<gpui::AnyElement> = if !show_tab_bar {
+            None
+        } else if !project_tabs_single_row {
+            Some(tab_bar.into_any_element())
+        } else {
+            let has_hidden = !self.layout.project_tab_overflow.borrow().hidden.is_empty();
+            if has_hidden {
+                tab_bar = tab_bar.end_slot(self.render_project_tab_overflow(cx));
+            }
+            let overflow = self.layout.project_tab_overflow.clone();
+            let scroll = self.layout.project_tab_scroll.clone();
+            let tab_count = self.tabs.len();
+            Some(
+                div()
+                    .relative()
+                    .child(tab_bar)
+                    // The probe is a later sibling, so it prepaints after the
+                    // strip has recorded this frame's bounds and scroll offset.
+                    .child(
+                        canvas(
+                            move |_, window, cx| {
+                                let hidden = hidden_tab_indices(
+                                    tab_count,
+                                    scroll.bounds(),
+                                    scroll.offset(),
+                                    |index| scroll.bounds_for_item(index),
+                                );
+                                let changed = {
+                                    let mut overflow = overflow.borrow_mut();
+                                    if overflow.hidden == hidden {
+                                        false
+                                    } else {
+                                        overflow.hidden = hidden;
+                                        if overflow.hidden.is_empty() {
+                                            overflow.menu_open = false;
+                                            overflow.menu_pending_focus = false;
+                                        }
+                                        true
+                                    }
+                                };
+                                if changed {
+                                    let view = window.current_view();
+                                    window.defer(cx, move |_, cx| cx.notify(view));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .into_any_element(),
+            )
+        };
 
         // Status bar with operation message and state indicators
         let path_to_copy = repo_path_display.clone();
@@ -1175,7 +1284,7 @@ impl Render for Workspace {
                 )
             })
             .when_some(detached_head_banner, |el, banner| el.child(banner))
-            .when(show_tab_bar, |el| el.child(tab_bar))
+            .when_some(project_tab_bar, |el, tab_bar| el.child(tab_bar))
             // Main content area — drag_move listeners live here so they fire globally
             .child({
                 let entity = cx.entity();
@@ -3152,6 +3261,156 @@ mod side_panel_width_tests {
         assert_eq!(clamp_side_panel_width(10.0, 200.0, 1400.0, 352.0), 200.0);
         assert_eq!(clamp_side_panel_width(900.0, 200.0, 0.0, 352.0), 900.0);
     }
+
+    #[test]
+    fn hidden_tab_indices_reports_only_tabs_not_fully_visible() {
+        let viewport =
+            gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(300.), px(34.)));
+        let bounds = |index: usize| {
+            Some(gpui::Bounds::new(
+                gpui::point(px(index as f32 * 100.), px(0.)),
+                gpui::size(px(100.), px(26.)),
+            ))
+        };
+        // Four 100px tabs in a 300px strip: the last one starts exactly at
+        // the right edge and is clipped, the rest fit.
+        assert_eq!(
+            hidden_tab_indices(4, viewport, gpui::point(px(0.), px(0.)), bounds),
+            vec![3]
+        );
+        // Scrolled 50px right, the first tab is clipped on the left too, and
+        // a partially clipped tab at either edge is listed.
+        assert_eq!(
+            hidden_tab_indices(4, viewport, gpui::point(px(-50.), px(0.)), bounds),
+            vec![0, 3]
+        );
+        // Scrolled further right, only the tabs scrolled off the left are hidden.
+        assert_eq!(
+            hidden_tab_indices(4, viewport, gpui::point(px(-150.), px(0.)), bounds),
+            vec![0, 1]
+        );
+    }
+
+    #[test]
+    fn hidden_tab_indices_is_empty_before_measurement() {
+        let zero_width =
+            gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(0.), px(34.)));
+        assert_eq!(
+            hidden_tab_indices(4, zero_width, gpui::point(px(0.), px(0.)), |_| None),
+            Vec::<usize>::new()
+        );
+        let viewport =
+            gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(300.), px(34.)));
+        assert_eq!(
+            hidden_tab_indices(4, viewport, gpui::point(px(0.), px(0.)), |_| None),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            hidden_tab_indices(0, viewport, gpui::point(px(0.), px(0.)), |_| Some(viewport)),
+            Vec::<usize>::new()
+        );
+    }
+
+    #[test]
+    fn clearing_overflow_forgets_hidden_tabs_and_closes_the_list() {
+        let mut overflow = crate::ProjectTabOverflow {
+            hidden: vec![2, 4],
+            menu_open: true,
+            trigger_hovered: true,
+            menu_pending_focus: true,
+        };
+        overflow.clear();
+        assert!(overflow.hidden.is_empty());
+        assert!(!overflow.menu_open);
+        assert!(!overflow.trigger_hovered);
+        assert!(!overflow.menu_pending_focus);
+    }
+
+    /// The hidden list comes from the scrolling strip's own measured bounds,
+    /// so this drives a real `TabBar` and probe to confirm the geometry the
+    /// workspace relies on: clipped tabs appear, and scrolling brings the
+    /// left-hand ones into the list.
+    #[test]
+    fn the_probe_records_tabs_clipped_from_a_real_strip() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use rgitui_test_support::ViewTest;
+
+        struct Page {
+            scroll: gpui::ScrollHandle,
+            overflow: Rc<RefCell<crate::ProjectTabOverflow>>,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut bar = TabBar::new().scroll(self.scroll.clone());
+                for index in 0..6 {
+                    bar = bar.tab(Tab::new(
+                        ElementId::NamedInteger("strip-tab".into(), index),
+                        SharedString::from(format!("repository-{index}")),
+                    ));
+                }
+                let overflow = self.overflow.clone();
+                let scroll = self.scroll.clone();
+                div().size_full().v_flex().child(
+                    div().relative().w(px(240.)).child(bar).child(
+                        canvas(
+                            move |_, window, cx| {
+                                let hidden = hidden_tab_indices(
+                                    6,
+                                    scroll.bounds(),
+                                    scroll.offset(),
+                                    |index| scroll.bounds_for_item(index),
+                                );
+                                let changed = {
+                                    let mut overflow = overflow.borrow_mut();
+                                    if overflow.hidden == hidden {
+                                        false
+                                    } else {
+                                        overflow.hidden = hidden;
+                                        true
+                                    }
+                                };
+                                if changed {
+                                    let view = window.current_view();
+                                    window.defer(cx, move |_, cx| cx.notify(view));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    ),
+                )
+            }
+        }
+
+        let mut view = ViewTest::open(|_, _| Page {
+            scroll: gpui::ScrollHandle::new(),
+            overflow: Rc::new(RefCell::new(crate::ProjectTabOverflow::default())),
+        });
+        view.draw();
+        view.draw();
+        let hidden = view.read(|page, _| page.overflow.borrow().hidden.clone());
+        assert!(
+            hidden.contains(&5) && !hidden.contains(&0),
+            "the right-hand tabs should be hidden at rest: {hidden:?}"
+        );
+
+        view.simulate_mouse_move(gpui::point(px(120.), px(10.)));
+        view.simulate_scroll(
+            gpui::point(px(120.), px(10.)),
+            gpui::point(px(0.), px(-160.)),
+        );
+        view.draw();
+        view.draw();
+        let scrolled = view.read(|page, _| page.overflow.borrow().hidden.clone());
+        assert!(
+            scrolled.contains(&0),
+            "scrolling right should put the first tab in the hidden list: {scrolled:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3257,6 +3516,205 @@ impl Workspace {
             RightPanelMode::Stashes => CommandId::ToggleStashes,
         };
         self.execute_command(command, cx);
+    }
+
+    /// Opens or closes the list of repository tabs the single-row strip
+    /// clips. Does nothing when every tab is fully visible.
+    pub(super) fn toggle_project_tabs_menu(&mut self, cx: &mut Context<Self>) {
+        let mut overflow = self.layout.project_tab_overflow.borrow_mut();
+        if overflow.hidden.is_empty() {
+            return;
+        }
+        overflow.menu_open = !overflow.menu_open;
+        overflow.menu_pending_focus = overflow.menu_open;
+        drop(overflow);
+        cx.notify();
+    }
+
+    pub(super) fn close_project_tabs_menu(&mut self, cx: &mut Context<Self>) {
+        let mut overflow = self.layout.project_tab_overflow.borrow_mut();
+        if !overflow.menu_open {
+            return;
+        }
+        overflow.menu_open = false;
+        overflow.menu_pending_focus = false;
+        drop(overflow);
+        cx.notify();
+    }
+
+    fn dismiss_project_tabs_menu_on_outside_press(&mut self, cx: &mut Context<Self>) {
+        let mut overflow = self.layout.project_tab_overflow.borrow_mut();
+        // A press on the trigger itself is left to the button, whose click
+        // toggles the list closed; closing here too would reopen it straight
+        // away.
+        if overflow.menu_open && !overflow.trigger_hovered {
+            overflow.menu_open = false;
+            overflow.menu_pending_focus = false;
+            drop(overflow);
+            cx.notify();
+        }
+    }
+
+    /// The button at the right end of a single-row strip that lists the tabs
+    /// clipped out of view, with the list attached beneath it while open.
+    fn render_project_tab_overflow(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (hidden, menu_open) = {
+            let overflow = self.layout.project_tab_overflow.borrow();
+            (overflow.hidden.clone(), overflow.menu_open)
+        };
+        let trigger = div()
+            .id("project-tabs-hidden-trigger")
+            .relative()
+            // Only while open: removing the tracked handle lets the
+            // workspace's overlay-focus return hand focus back on close.
+            .when(menu_open, |el| {
+                el.track_focus(&self.focus.project_tabs_focus)
+            })
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                this.layout
+                    .project_tab_overflow
+                    .borrow_mut()
+                    .trigger_hovered = *hovered;
+            }))
+            .child(
+                IconButton::new("project-tabs-hidden-toggle", IconName::ChevronDown)
+                    .size(ButtonSize::Compact)
+                    .color(if menu_open {
+                        Color::Accent
+                    } else {
+                        Color::Muted
+                    })
+                    .tooltip(t!("workspace.tabs.show_hidden"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_project_tabs_menu(cx);
+                    })),
+            );
+
+        let hidden: Vec<usize> = hidden
+            .into_iter()
+            .filter(|&index| index < self.tabs.len())
+            .collect();
+        if !menu_open || hidden.is_empty() {
+            return trigger.into_any_element();
+        }
+
+        let colors = cx.colors().clone();
+        let unseen_dot = cx.status().info;
+        let hover_bg = colors.ghost_element_hover;
+        let mut rows = div().v_flex().w_full().gap(px(1.));
+        for index in hidden {
+            let tab = &self.tabs[index];
+            let name: SharedString = tab.name.clone().into();
+            let dirty = tab.project.read(cx).has_changes();
+            let unseen = !tab.unseen_worktrees.is_empty();
+            rows = rows.child(
+                div()
+                    .id(ElementId::NamedInteger(
+                        "project-hidden-tab".into(),
+                        index as u64,
+                    ))
+                    .h_flex()
+                    .w_full()
+                    .h(rgitui_theme::rems_from_px(
+                        rgitui_theme::Metrics::MENU_ROW_HEIGHT,
+                    ))
+                    .px(px(rgitui_theme::Metrics::CELL_PADDING_X))
+                    .gap(px(8.))
+                    .rounded_small()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover_bg))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.set_active_tab(index, cx);
+                        this.close_project_tabs_menu(cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::Folder)
+                            .size(IconSize::XSmall)
+                            .color(Color::Accent),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(name)
+                                .size(LabelSize::Small)
+                                .color(Color::Default)
+                                .truncate(),
+                        ),
+                    )
+                    .when(unseen, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(5.))
+                                .h(px(5.))
+                                .rounded_full()
+                                .bg(unseen_dot),
+                        )
+                    })
+                    .when(dirty, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(5.))
+                                .h(px(5.))
+                                .rounded_full()
+                                .bg(colors.text_accent),
+                        )
+                    }),
+            );
+        }
+
+        let list = scrollable(
+            "project-hidden-tabs-scroll",
+            div()
+                .id("project-hidden-tabs-list")
+                .v_flex()
+                .w_full()
+                .gap(px(1.))
+                .child(rows),
+        );
+        let card = div()
+            .id("project-hidden-tabs-popover")
+            .occlude()
+            .w(px(260.))
+            .max_h(px(320.))
+            .v_flex()
+            .overflow_hidden()
+            .p_1()
+            .elevation_2(cx)
+            .on_mouse_down(
+                MouseButton::Left,
+                |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                    cx.stop_propagation();
+                },
+            )
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.dismiss_project_tabs_menu_on_outside_press(cx);
+            }))
+            .child(
+                div().px(px(6.)).pt(px(4.)).pb(px(2.)).child(
+                    Label::new(t!("workspace.tabs.hidden"))
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                ),
+            )
+            .child(list);
+
+        trigger
+            .child(
+                div().absolute().top(relative(1.)).right_0().child(deferred(
+                    anchored()
+                        .anchor(Anchor::TopRight)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(div().pt(px(4.)).child(card.enter_from_with(
+                            "project-hidden-tabs-entrance",
+                            EnterFrom::Above,
+                            MotionDuration::Fast,
+                        ))),
+                )),
+            )
+            .into_any_element()
     }
 
     /// The right panel's tab strip. Every view the panel can show has a tab,

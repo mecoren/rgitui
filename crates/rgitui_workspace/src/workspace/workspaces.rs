@@ -578,9 +578,13 @@ impl Workspace {
     }
 
     /// What Escape does when nothing inside the window took it: close the
-    /// background-task list, leave focus mode, or leave the home screen.
-    /// Returns whether it did any of those.
+    /// hidden-tabs list or the background-task list, leave focus mode, or leave
+    /// the home screen. Returns whether it did any of those.
     pub(super) fn escape_layout(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.layout.project_tab_overflow.borrow().menu_open {
+            self.close_project_tabs_menu(cx);
+            return true;
+        }
         if self.operations.background_tasks_open {
             self.dismiss_background_tasks(cx);
             return true;

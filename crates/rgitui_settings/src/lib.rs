@@ -571,6 +571,10 @@ pub struct AppSettings {
     /// stops showing the repository, it changes nothing in it.
     #[serde(default)]
     pub confirm_close_tab: bool,
+    /// Show repository tabs in one scrolling row, like IDEA's "Show tabs in
+    /// one row". Off wraps them onto as many rows as they need.
+    #[serde(default = "default_project_tabs_single_row")]
+    pub project_tabs_single_row: bool,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
     /// Timestamp of the most recent successful GitHub release check. Used to
@@ -688,6 +692,10 @@ fn default_graph_column_max_width() -> f32 {
 }
 
 fn default_confirm_destructive() -> bool {
+    true
+}
+
+fn default_project_tabs_single_row() -> bool {
     true
 }
 
@@ -1632,6 +1640,7 @@ impl Default for AppSettings {
             pull_local_changes: PullLocalChanges::default(),
             confirm_destructive_operations: default_confirm_destructive(),
             confirm_close_tab: false,
+            project_tabs_single_row: default_project_tabs_single_row(),
             auto_check_updates: default_auto_check_updates(),
             last_update_check_at: None,
             commit_limit: default_commit_limit(),
@@ -3510,6 +3519,15 @@ mod tests {
     fn settings_without_a_pull_policy_let_git_decide() {
         let settings: AppSettings = serde_json::from_str("{}").expect("empty settings parse");
         assert_eq!(settings.pull_local_changes, PullLocalChanges::GitDecides);
+    }
+
+    /// Existing files have no tab-layout field and should keep the single-row
+    /// tabs they were written against.
+    #[test]
+    fn settings_without_a_tab_layout_keep_tabs_in_one_row() {
+        let settings: AppSettings = serde_json::from_str("{}").expect("empty settings parse");
+        assert!(settings.project_tabs_single_row);
+        assert!(AppSettings::default().project_tabs_single_row);
     }
 
     #[test]
