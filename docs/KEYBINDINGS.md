@@ -62,6 +62,7 @@ The file is reloaded when you save it. Bindings you add win over the defaults. T
 | _unbound_ | — | `rgitui::CreateWorktree` | Create a linked worktree. |
 | _unbound_ | — | `rgitui::CreatePr` | Open a pull request for the current branch. |
 | _unbound_ | — | `rgitui::CherryPick` | Cherry-pick the commit selected in the graph onto the current branch. |
+| _unbound_ | — | `rgitui::CherryPickSelected` | Cherry-pick the commits selected in the graph onto the current branch. |
 | _unbound_ | — | `rgitui::RevertCommit` | Revert the commit selected in the graph with a new commit. |
 | _unbound_ | — | `rgitui::InteractiveRebase` | Start an interactive rebase. |
 | _unbound_ | — | `rgitui::DiscardAll` | Discard every uncommitted change. |

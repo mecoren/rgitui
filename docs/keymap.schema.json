@@ -149,6 +149,10 @@
           "description": "Cherry-pick the commit selected in the graph onto the current branch. Command id: `cherry_pick`."
         },
         {
+          "const": "rgitui::CherryPickSelected",
+          "description": "Cherry-pick the commits selected in the graph onto the current branch. Command id: `cherry_pick_selected`."
+        },
+        {
           "const": "rgitui::RevertCommit",
           "description": "Revert the commit selected in the graph with a new commit. Command id: `revert_commit`."
         },

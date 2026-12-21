@@ -114,6 +114,8 @@ commands! {
         CreatePr unbound if has_github_token;
         /// Cherry-pick the commit selected in the graph onto the current branch.
         CherryPick unbound if worktree_clean;
+        /// Cherry-pick the commits selected in the graph onto the current branch.
+        CherryPickSelected unbound if has_multi_commit_selection;
         /// Revert the commit selected in the graph with a new commit.
         RevertCommit unbound if worktree_clean;
         /// Start an interactive rebase.

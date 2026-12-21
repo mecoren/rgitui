@@ -552,19 +552,20 @@ fn run_continue_subcommand(worktree_path: &Path, subcommand: &str) -> Result<Str
     Ok(summary)
 }
 
-/// Run `git rebase --abort` in `worktree_path`.
+/// Run `git <subcommand> --abort` in `worktree_path`.
 ///
-/// libgit2 cannot abort a rebase the git CLI started — it refuses to open one
-/// that has a todo list, which is every rebase git has run since it moved to
-/// the sequencer. Git puts the branch back on the commit it started from and
+/// libgit2 cannot abort a rebase or a cherry-pick/revert sequence the git CLI
+/// started: a rebase has a todo list libgit2 refuses to open, and resetting a
+/// stopped cherry-pick or revert to HEAD would keep the commits it already
+/// applied. Git itself puts the branch back where the operation started and
 /// reapplies its own autostash.
-fn run_rebase_abort(worktree_path: &Path) -> Result<()> {
+fn run_subcommand_abort(worktree_path: &Path, subcommand: &str) -> Result<()> {
     let output = super::git_command()
         .current_dir(worktree_path)
-        .args(["rebase", "--abort"])
+        .args([subcommand, "--abort"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
-        .context("Failed to execute git rebase --abort")?;
+        .with_context(|| format!("Failed to execute git {subcommand} --abort"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -573,7 +574,7 @@ fn run_rebase_abort(worktree_path: &Path) -> Result<()> {
         } else {
             stderr.trim()
         };
-        anyhow::bail!("git rebase --abort failed: {}", detail);
+        anyhow::bail!("git {subcommand} --abort failed: {}", detail);
     }
     Ok(())
 }
@@ -592,9 +593,10 @@ pub(super) fn abort_in_progress_operation(
     // Read before anything is cleaned up: aborting a rebase deletes the
     // directory git recorded the stash in.
     let autostash = pending_autostash(&repo);
+    let state = repo.state();
 
     if matches!(
-        repo.state(),
+        state,
         git2::RepositoryState::Rebase
             | git2::RepositoryState::RebaseInteractive
             | git2::RepositoryState::RebaseMerge
@@ -604,7 +606,7 @@ pub(super) fn abort_in_progress_operation(
         // leave it there with the branch nowhere in sight, so the rebase is
         // handed back to git, which also reapplies its own autostash.
         drop(repo);
-        run_rebase_abort(worktree_path)?;
+        run_subcommand_abort(worktree_path, "rebase")?;
         let repo = Repository::open(worktree_path)?;
         let conflicted = repo.index()?.has_conflicts();
         return Ok(autostash.map(|_| {
@@ -614,6 +616,29 @@ pub(super) fn abort_in_progress_operation(
                 AutostashRestore::Applied
             }
         }));
+    }
+
+    if matches!(
+        state,
+        git2::RepositoryState::CherryPick
+            | git2::RepositoryState::CherryPickSequence
+            | git2::RepositoryState::Revert
+            | git2::RepositoryState::RevertSequence
+    ) {
+        // A stopped sequence has already committed the earlier picks, so
+        // resetting to HEAD would keep them. Git's own abort rewinds the branch
+        // to where the sequence started and cleans up the sequencer state.
+        let subcommand = if matches!(
+            state,
+            git2::RepositoryState::CherryPick | git2::RepositoryState::CherryPickSequence
+        ) {
+            "cherry-pick"
+        } else {
+            "revert"
+        };
+        drop(repo);
+        run_subcommand_abort(worktree_path, subcommand)?;
+        return Ok(autostash.map(|pending| restore_autostash(worktree_path, &pending)));
     }
 
     let head = repo.head()?.peel_to_commit()?;
@@ -667,6 +692,91 @@ pub(super) fn continue_in_progress_operation(
             operation = state.operation()
         ))),
     }
+}
+
+/// What applying several commits with one `git cherry-pick` left behind.
+#[derive(Debug)]
+struct CherryPickManyOutcome {
+    /// Commits that are now part of the branch (including any whose commit
+    /// object was created before a later pick stopped).
+    applied: usize,
+    /// Whether the sequence stopped on a conflict and is waiting for continue
+    /// or abort.
+    conflicted: bool,
+    /// Commits still listed in the sequencer, including the one whose pick
+    /// conflicted.
+    remaining: usize,
+}
+
+/// Number of picks still in `.git/sequencer/todo`: comments and blank lines do
+/// not count. A linked worktree keeps the sequencer in its own git directory,
+/// so both locations are checked before falling back to one conflicted pick.
+fn sequencer_remaining(repo: &Repository) -> usize {
+    for dir in [repo.path(), repo.commondir()] {
+        if let Ok(todo) = std::fs::read_to_string(dir.join("sequencer").join("todo")) {
+            return todo
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .count();
+        }
+    }
+    1
+}
+
+/// Cherry-pick `oids` in the order given (oldest first) through git's own
+/// sequencer, so a conflict stops the batch and continue/abort finish or
+/// discard the remaining commits.
+fn cherry_pick_many_in(worktree_path: &Path, oids: &[git2::Oid]) -> Result<CherryPickManyOutcome> {
+    if oids.is_empty() {
+        return Err(error(msg!("git.cherry_pick_batch.nothing_selected")));
+    }
+    let repo = Repository::open(worktree_path)?;
+    ensure_clean_worktree(&repo, GitOperationKind::CherryPick.name())?;
+    for oid in oids {
+        let commit = repo.find_commit(*oid)?;
+        if commit.parent_count() > 1 {
+            return Err(error(msg!("git.cherry_pick_batch.merge_unsupported")));
+        }
+    }
+    drop(repo);
+
+    let oid_args: Vec<String> = oids.iter().map(ToString::to_string).collect();
+    let mut args = vec!["cherry-pick", "--no-edit"];
+    args.extend(oid_args.iter().map(String::as_str));
+    let mut command = super::git_command();
+    command.current_dir(worktree_path);
+    super::git_cli::push_git_args(&mut command, &args);
+    let output = command
+        .output()
+        .context("Failed to execute git cherry-pick")?;
+
+    if output.status.success() {
+        return Ok(CherryPickManyOutcome {
+            applied: oids.len(),
+            conflicted: false,
+            remaining: 0,
+        });
+    }
+
+    let repo = Repository::open(worktree_path)?;
+    if repo.index()?.has_conflicts() {
+        let remaining = sequencer_remaining(&repo).min(oids.len());
+        return Ok(CherryPickManyOutcome {
+            applied: oids.len().saturating_sub(remaining),
+            conflicted: true,
+            remaining,
+        });
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let detail = if stderr.trim().is_empty() {
+        stdout.trim()
+    } else {
+        stderr.trim()
+    };
+    anyhow::bail!("git cherry-pick failed: {}", detail)
 }
 
 /// Renders up to three paths inline, summarising the rest, for error messages.
@@ -2857,6 +2967,87 @@ impl GitProject {
                                 (None, branch_name.clone(), false),
                                 cx,
                             );
+                        }
+                    }
+                    Ok(())
+                })
+            })?
+        })
+    }
+
+    /// Cherry-pick several commits onto the current HEAD, oldest first.
+    ///
+    /// The batch runs through git's sequencer: a conflict stops the sequence
+    /// with the remaining picks recorded, so the usual Continue/Abort banner
+    /// finishes or discards them.
+    pub fn cherry_pick_many_at(
+        &mut self,
+        oids: Vec<git2::Oid>,
+        worktree_path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        log::info!(
+            "cherry_pick_many: count={} worktree={}",
+            oids.len(),
+            worktree_path.display()
+        );
+        let worktree_path = worktree_path.to_path_buf();
+        let refresh = self.operation_refresh(&worktree_path);
+        let branch_name = self.head_branch_at(&worktree_path);
+        let count = oids.len();
+        let operation_id = self.begin_operation(
+            GitOperationKind::CherryPick,
+            msgp!("git.cherry_pick_batch.running", count),
+            None,
+            branch_name.clone(),
+            cx,
+        );
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result: anyhow::Result<(CherryPickManyOutcome, RefreshData)> = cx
+                .background_executor()
+                .spawn(async move {
+                    let outcome = cherry_pick_many_in(&worktree_path, &oids)?;
+                    let data = refresh.gather()?;
+                    Ok((outcome, data))
+                })
+                .await;
+
+            cx.update(|cx| {
+                this.update(cx, |this, cx| {
+                    match result {
+                        Ok((outcome, data)) => {
+                            this.apply_operation_refresh(data, cx);
+                            cx.emit(GitProjectEvent::StatusChanged);
+                            if outcome.conflicted {
+                                this.fail_op(
+                                    operation_id,
+                                    GitOperationKind::CherryPick,
+                                    msgp!("git.cherry_pick_batch.conflict", outcome.remaining),
+                                    msg!("git.cherry_pick_batch.resolve_guide"),
+                                    (None, branch_name.clone(), false),
+                                    cx,
+                                );
+                            } else {
+                                this.complete_op(
+                                    operation_id,
+                                    GitOperationKind::CherryPick,
+                                    msgp!("git.cherry_pick_batch.done", outcome.applied),
+                                    (None, None, branch_name.clone()),
+                                    cx,
+                                );
+                            }
+                            cx.notify();
+                        }
+                        Err(e) => {
+                            this.fail_op(
+                                operation_id,
+                                GitOperationKind::CherryPick,
+                                msg!("git.cherry_pick_batch.failed"),
+                                error_message(&e),
+                                (None, branch_name.clone(), false),
+                                cx,
+                            );
+                            cx.notify();
                         }
                     }
                     Ok(())
@@ -8530,6 +8721,191 @@ mod tests {
     // -------------------------------------------------------------------------
     // Cherry-pick / revert tests
     // -------------------------------------------------------------------------
+
+    fn commit_messages(path: &std::path::Path) -> Vec<String> {
+        let repo = git2::Repository::open(path).unwrap();
+        let mut walk = repo.revwalk().unwrap();
+        walk.push_head().unwrap();
+        walk.map(|oid| {
+            let commit = repo.find_commit(oid.unwrap()).unwrap();
+            commit.summary().unwrap().unwrap_or("").to_string()
+        })
+        .collect()
+    }
+
+    fn commit_worktree_file(
+        fixture: &TempRepo,
+        relative_path: &str,
+        contents: &str,
+        message: &str,
+    ) -> git2::Oid {
+        let path = fixture.path();
+        fixture.write_file(relative_path, contents);
+        assert!(run_git(path, &["add", "--", relative_path])
+            .status
+            .success());
+        assert!(run_git(path, &["commit", "-q", "-m", message])
+            .status
+            .success());
+        let head = run_git(path, &["rev-parse", "HEAD"]);
+        git2::Oid::from_str(String::from_utf8_lossy(&head.stdout).trim()).unwrap()
+    }
+
+    fn make_repo_with_linear_feature() -> (TempRepo, Vec<git2::Oid>) {
+        let fixture = TempRepo::init();
+        fixture.commit_file("base.txt", "base\n", "base");
+        assert!(run_git(fixture.path(), &["checkout", "-b", "feature"])
+            .status
+            .success());
+        let one = commit_worktree_file(&fixture, "one.txt", "one\n", "feature one");
+        let two = commit_worktree_file(&fixture, "two.txt", "two\n", "feature two");
+        let three = commit_worktree_file(&fixture, "three.txt", "three\n", "feature three");
+        assert!(run_git(fixture.path(), &["checkout", "main"])
+            .status
+            .success());
+        (fixture, vec![one, two, three])
+    }
+
+    fn make_repo_with_conflicting_pick_sequence() -> (TempRepo, Vec<git2::Oid>) {
+        let fixture = TempRepo::init();
+        fixture.commit_file("file.txt", "base\n", "base");
+        assert!(run_git(fixture.path(), &["checkout", "-b", "feature"])
+            .status
+            .success());
+        let one = commit_worktree_file(&fixture, "one.txt", "one\n", "feature one");
+        let two = commit_worktree_file(&fixture, "file.txt", "feature\n", "feature two");
+        let three = commit_worktree_file(&fixture, "three.txt", "three\n", "feature three");
+        assert!(run_git(fixture.path(), &["checkout", "main"])
+            .status
+            .success());
+        commit_worktree_file(&fixture, "file.txt", "main\n", "main change");
+        (fixture, vec![one, two, three])
+    }
+
+    #[test]
+    fn cherry_pick_many_applies_in_order() {
+        let (fixture, oids) = make_repo_with_linear_feature();
+        let outcome = super::cherry_pick_many_in(fixture.path(), &oids).unwrap();
+
+        assert_eq!(outcome.applied, 3);
+        assert!(!outcome.conflicted);
+        assert_eq!(outcome.remaining, 0);
+        assert_eq!(
+            commit_messages(fixture.path()),
+            vec!["feature three", "feature two", "feature one", "base"]
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("one.txt")).unwrap(),
+            "one\n"
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("three.txt")).unwrap(),
+            "three\n"
+        );
+        let repo = git2::Repository::open(fixture.path()).unwrap();
+        assert_eq!(repo.state(), git2::RepositoryState::Clean);
+    }
+
+    #[test]
+    fn cherry_pick_many_stops_on_conflict_and_continues() {
+        let (fixture, oids) = make_repo_with_conflicting_pick_sequence();
+        let outcome = super::cherry_pick_many_in(fixture.path(), &oids).unwrap();
+
+        assert!(outcome.conflicted);
+        assert_eq!(outcome.applied, 1);
+        assert_eq!(outcome.remaining, 2);
+        let conflicted = fs::read_to_string(fixture.path().join("file.txt")).unwrap();
+        assert!(conflicted.contains("<<<<<<<"), "{conflicted}");
+        assert!(conflicted.contains("main"), "{conflicted}");
+        assert!(conflicted.contains("feature"), "{conflicted}");
+
+        fs::write(fixture.path().join("file.txt"), "resolved\n").unwrap();
+        assert!(run_git(fixture.path(), &["add", "file.txt"])
+            .status
+            .success());
+        run_continue_subcommand(fixture.path(), "cherry-pick").unwrap();
+
+        let messages = commit_messages(fixture.path());
+        assert_eq!(
+            &messages[..4],
+            &["feature three", "feature two", "feature one", "main change"]
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("file.txt")).unwrap(),
+            "resolved\n"
+        );
+        assert!(fixture.path().join("three.txt").exists());
+        let repo = git2::Repository::open(fixture.path()).unwrap();
+        assert_eq!(repo.state(), git2::RepositoryState::Clean);
+    }
+
+    #[test]
+    fn cherry_pick_many_abort_restores() {
+        let (fixture, oids) = make_repo_with_conflicting_pick_sequence();
+        let before = fixture.head_oid();
+        let outcome = super::cherry_pick_many_in(fixture.path(), &oids).unwrap();
+        assert!(outcome.conflicted);
+
+        super::abort_in_progress_operation(fixture.path()).unwrap();
+
+        let repo = git2::Repository::open(fixture.path()).unwrap();
+        assert_eq!(repo.state(), git2::RepositoryState::Clean);
+        assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().id(), before);
+        assert_eq!(commit_messages(fixture.path()), vec!["main change", "base"]);
+        assert!(!fixture.path().join("one.txt").exists());
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("file.txt")).unwrap(),
+            "main\n"
+        );
+        assert!(!repo.path().join("sequencer").exists());
+        assert!(!run_git(fixture.path(), &["cherry-pick", "--continue"])
+            .status
+            .success());
+    }
+
+    #[test]
+    fn cherry_pick_many_rejects_merge_commit() {
+        let fixture = TempRepo::init();
+        fixture.commit_file("file.txt", "base\n", "base");
+        assert!(run_git(fixture.path(), &["checkout", "-b", "side"])
+            .status
+            .success());
+        commit_worktree_file(&fixture, "side.txt", "side\n", "side change");
+        assert!(run_git(fixture.path(), &["checkout", "main"])
+            .status
+            .success());
+        commit_worktree_file(&fixture, "main.txt", "main\n", "main change");
+        assert!(run_git(fixture.path(), &["merge", "--no-edit", "side"])
+            .status
+            .success());
+        let head = String::from_utf8_lossy(&run_git(fixture.path(), &["rev-parse", "HEAD"]).stdout)
+            .trim()
+            .to_string();
+        let merge_oid = git2::Oid::from_str(&head).unwrap();
+        assert_eq!(
+            git2::Repository::open(fixture.path())
+                .unwrap()
+                .find_commit(merge_oid)
+                .unwrap()
+                .parent_count(),
+            2
+        );
+
+        let error = super::cherry_pick_many_in(fixture.path(), &[merge_oid]).unwrap_err();
+        assert!(
+            error.to_string().to_lowercase().contains("merge"),
+            "unexpected error: {error}"
+        );
+        let repo = git2::Repository::open(fixture.path()).unwrap();
+        assert_eq!(repo.state(), git2::RepositoryState::Clean);
+        assert_eq!(repo.head().unwrap().target(), Some(merge_oid));
+        let messages = commit_messages(fixture.path());
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0], "Merge branch 'side'");
+        assert!(messages.iter().any(|message| message == "main change"));
+        assert!(messages.iter().any(|message| message == "side change"));
+        assert!(messages.iter().any(|message| message == "base"));
+    }
 
     #[test]
     fn cherry_pick_creates_new_commit() {

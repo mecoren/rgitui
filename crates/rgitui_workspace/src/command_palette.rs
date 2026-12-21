@@ -483,6 +483,13 @@ pub(crate) fn palette_commands() -> Vec<PaletteCommand> {
         )
         .with_predicate(worktree_clean),
         PaletteCommand::new(
+            CommandId::CherryPickSelected,
+            key!("palette.command.cherry_pick_selected"),
+            key!("palette.description.cherry_pick_selected"),
+            key!("palette.category.git"),
+        )
+        .with_predicate(has_multi_commit_selection),
+        PaletteCommand::new(
             CommandId::RevertCommit,
             key!("palette.command.revert_commit"),
             key!("palette.description.revert_commit"),

@@ -703,6 +703,7 @@ const CONTEXT_MENU_WIDTH: f32 = 200.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GraphMenuAction {
     CherryPick,
+    CherryPickSelected,
     Revert,
     Checkout,
     CreateBranch,
@@ -768,6 +769,12 @@ const GRAPH_MENU_ITEMS: &[GraphMenuItem] = &[
         key!("graph.menu.cherry_pick"),
         IconName::GitCommit,
         GraphMenuAction::CherryPick,
+    ),
+    // Only offered while two or more commits are selected, like the squash row.
+    GraphMenuItem::new(
+        key!("graph.menu.cherry_pick_selected"),
+        IconName::GitCommit,
+        GraphMenuAction::CherryPickSelected,
     ),
     GraphMenuItem::new(
         key!("graph.menu.revert"),
@@ -855,18 +862,25 @@ const MIN_SQUASH_SELECTION: usize = 2;
 
 /// The context-menu rows to offer when `selected_commits` commits are selected.
 ///
-/// "Squash selected commits" is only offered once there are two commits to meld;
-/// below that it would always fail, so it is hidden rather than shown disabled.
-/// The rest of the rules — a contiguous run on HEAD's own first-parent chain, no
-/// merge commit in the way — belong to the workspace's `plan_squash`, which this
-/// crate sits below. Clicking the row therefore takes the same route as the
+/// "Squash selected commits" and "Cherry-pick selected commits" are only offered
+/// once there are two commits selected; below that they would always fail, so
+/// they are hidden rather than shown disabled. The rest of the rules — a
+/// contiguous run on HEAD's own first-parent chain, no merge commit in the way —
+/// belong to the workspace's `plan_squash`, which this crate sits below.
+/// Clicking the row therefore takes the same route as the
 /// `graph::SquashSelected` keystroke and a selection that does not qualify is
 /// refused there, in the same words.
 fn menu_items_for_selection(selected_commits: usize) -> Vec<&'static GraphMenuItem> {
-    let squashable = selected_commits >= MIN_SQUASH_SELECTION;
+    let multi_selected = selected_commits >= MIN_SQUASH_SELECTION;
     GRAPH_MENU_ITEMS
         .iter()
-        .filter(|item| squashable || item.action != GraphMenuAction::SquashSelected)
+        .filter(|item| {
+            multi_selected
+                || !matches!(
+                    item.action,
+                    GraphMenuAction::SquashSelected | GraphMenuAction::CherryPickSelected
+                )
+        })
         .collect()
 }
 
@@ -895,6 +909,10 @@ pub enum GraphViewEvent {
     /// so command availability can follow without a diff being recomputed.
     SelectionChanged,
     CherryPick(git2::Oid),
+    /// Cherry-pick several selected commits in one sequence. The OIDs are in
+    /// selection order, newest first; the workspace reverses them to apply
+    /// oldest first.
+    CherryPickMany(Vec<git2::Oid>),
     RevertCommit(git2::Oid),
     CreateBranchAtCommit(git2::Oid),
     /// Check out the commit itself, detaching HEAD ("Checkout commit").
@@ -2129,11 +2147,20 @@ impl GraphView {
         menu_items_for_selection(self.selected_commit_count())
     }
 
-    /// The event a context-menu row emits, bound to the commit it was opened on.
-    fn menu_event(action: GraphMenuAction, commit: &CommitInfo) -> GraphViewEvent {
+    /// The event a context-menu row emits, bound to the commit it was opened on
+    /// and, for rows that act on the whole selection, the selected OIDs in row
+    /// order (newest first).
+    fn menu_event(
+        action: GraphMenuAction,
+        commit: &CommitInfo,
+        selected_oids: &[git2::Oid],
+    ) -> GraphViewEvent {
         let oid = commit.oid;
         match action {
             GraphMenuAction::CherryPick => GraphViewEvent::CherryPick(oid),
+            GraphMenuAction::CherryPickSelected => {
+                GraphViewEvent::CherryPickMany(selected_oids.to_vec())
+            }
             GraphMenuAction::Revert => GraphViewEvent::RevertCommit(oid),
             GraphMenuAction::Checkout => GraphViewEvent::CheckoutCommit(oid),
             GraphMenuAction::CreateBranch => GraphViewEvent::CreateBranchAtCommit(oid),
@@ -4679,7 +4706,8 @@ impl Render for GraphView {
                     // Built here rather than in the click handler so the row
                     // captures the commit the menu was opened on, even if the
                     // selection moves before the click lands.
-                    let event = Self::menu_event(item.action, commit);
+                    let selected_oids = self.selected_commit_oids();
+                    let event = Self::menu_event(item.action, commit, &selected_oids);
                     let weak = weak.clone();
                     menu = menu.item(
                         ContextMenuItem::new(rgitui_i18n::translate(item.label))
@@ -5953,6 +5981,37 @@ mod tests {
                     .any(|item| item.action == GraphMenuAction::SquashSelected),
                 "squash missing with {selected} commits selected"
             );
+        }
+    }
+
+    #[test]
+    fn cherry_pick_selected_is_offered_only_once_two_commits_are_selected() {
+        for selected in [0, 1] {
+            assert!(
+                !menu_items(selected)
+                    .iter()
+                    .any(|item| item.action == GraphMenuAction::CherryPickSelected),
+                "batch cherry-pick offered with {selected} commit(s) selected"
+            );
+        }
+        for selected in [2, 5] {
+            assert!(
+                menu_items(selected)
+                    .iter()
+                    .any(|item| item.action == GraphMenuAction::CherryPickSelected),
+                "batch cherry-pick missing with {selected} commits selected"
+            );
+        }
+    }
+
+    #[test]
+    fn cherry_pick_selected_carries_the_selection_in_row_order() {
+        let commit = make_commit(3, &[2], Vec::new());
+        let selected = vec![make_oid(3), make_oid(2)];
+        let event = GraphView::menu_event(GraphMenuAction::CherryPickSelected, &commit, &selected);
+        match event {
+            GraphViewEvent::CherryPickMany(oids) => assert_eq!(oids, selected),
+            other => panic!("unexpected event: {other:?}"),
         }
     }
 

@@ -824,6 +824,7 @@ impl Workspace {
             CommandId::CherryPick | CommandId::RevertCommit => {
                 self.act_on_selected_commit(cmd, tab, cx);
             }
+            CommandId::CherryPickSelected => self.cherry_pick_selected_commits(cx),
             CommandId::DeleteBranch => self.open_ref_picker(RefPickerMode::Delete, cx),
             CommandId::SwitchBranch => self.open_ref_picker(RefPickerMode::Switch, cx),
             CommandId::SwitchToPreviousBranch => self.switch_to_previous_branch(cx),
@@ -1749,5 +1750,30 @@ impl Workspace {
             GraphViewEvent::RevertCommit(oid)
         };
         tab.graph.update(cx, |_, cx| cx.emit(event));
+    }
+
+    /// Cherry-picks every commit selected in the graph onto the current branch.
+    ///
+    /// Emits the same event as the graph's "Cherry-pick selected commits" row,
+    /// so the palette and the menu share the ordering and undo handling. The
+    /// menu only shows the row for a multi-selection; the palette command is
+    /// gated the same way, and this guard keeps a direct dispatch honest too.
+    pub(super) fn cherry_pick_selected_commits(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let graph = tab.graph.clone();
+        let selected = graph.read(cx).selected_commit_oids();
+        if selected.len() < 2 {
+            self.show_toast(
+                t!("workspace.cherry_pick.selected_no_selection"),
+                ToastKind::Info,
+                cx,
+            );
+            return;
+        }
+        graph.update(cx, |_, cx| {
+            cx.emit(GraphViewEvent::CherryPickMany(selected))
+        });
     }
 }

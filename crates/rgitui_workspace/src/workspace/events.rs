@@ -13,7 +13,7 @@ use rgitui_git::{
     RebasePlanEntry, Signature,
 };
 use rgitui_graph::{GraphView, GraphViewEvent, WorktreeGraphInfo};
-use rgitui_i18n::msg;
+use rgitui_i18n::{msg, msgp};
 use rgitui_settings::DiffContentOptions;
 
 use crate::{
@@ -2705,6 +2705,31 @@ pub(super) fn subscribe_graph(
                             "workspace.undo.label.cherry_pick",
                             commit = &oid_hex[..7.min(oid_hex.len())]
                         );
+                        this.push_undo(label, UndoAction::ResetTo(oid_hex), cx);
+                    }
+                }
+                GraphViewEvent::CherryPickMany(oids) => {
+                    // The graph lists the selection newest first; git applies
+                    // the commits oldest first.
+                    let mut oids = oids.clone();
+                    oids.reverse();
+                    if oids.is_empty() {
+                        return;
+                    }
+                    let count = oids.len();
+                    let worktree_path = this.effective_worktree_path(cx);
+                    let previous_head_oid: Option<String> = project
+                        .read(cx)
+                        .head_oid_at(&worktree_path)
+                        .map(|oid| oid.to_string());
+
+                    project.update(cx, |proj, cx| {
+                        proj.cherry_pick_many_at(oids.clone(), &worktree_path, cx)
+                            .detach();
+                    });
+
+                    if let Some(oid_hex) = previous_head_oid {
+                        let label = msgp!("workspace.undo.label.cherry_pick_many", count);
                         this.push_undo(label, UndoAction::ResetTo(oid_hex), cx);
                     }
                 }
