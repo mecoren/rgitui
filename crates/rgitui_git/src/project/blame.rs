@@ -42,7 +42,7 @@ pub fn compute_blame(
     args.push("--");
     args.push(&file_str);
 
-    let output = super::git_command()
+    let output = super::git_read_command()
         .args(&args)
         .current_dir(repo_path)
         .output()?;

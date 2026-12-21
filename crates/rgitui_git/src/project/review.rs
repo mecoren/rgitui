@@ -212,7 +212,7 @@ pub(super) fn divergence_from_trunk(
             let (ahead, behind) = match remembered {
                 Some(answer) => answer,
                 None => {
-                    let output = super::git_command()
+                    let output = super::git_read_command()
                         .current_dir(repo_path)
                         .args([
                             "rev-list",

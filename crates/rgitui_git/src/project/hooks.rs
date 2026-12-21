@@ -307,7 +307,7 @@ fn hook_file_command(file: &Path, worktree: &Path, args: &[&str]) -> Result<Comm
 /// `sh.exe` from the Git for Windows installation the `git` on `PATH` is.
 #[cfg(windows)]
 fn git_sh() -> Option<PathBuf> {
-    let output = super::git_command().arg("--exec-path").output().ok()?;
+    let output = super::git_read_command().arg("--exec-path").output().ok()?;
     let exec_path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
     // `<prefix>/mingw64/libexec/git-core` → `<prefix>/bin/sh.exe`.
     exec_path

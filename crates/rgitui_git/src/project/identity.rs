@@ -57,7 +57,7 @@ pub struct IdentityInfo {
 }
 
 fn git_config_get(cwd: Option<&Path>, scope: &[String], key: &str) -> Result<Option<String>> {
-    let mut cmd = super::git_command();
+    let mut cmd = super::git_read_command();
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
@@ -177,7 +177,7 @@ pub(crate) fn commit_signature(repo: &Repository) -> Result<git2::Signature<'sta
 
 /// The credential helpers git would ask for HTTPS credentials, in order.
 pub fn credential_helpers(repo: Option<&Path>) -> Result<Vec<String>> {
-    let mut cmd = super::git_command();
+    let mut cmd = super::git_read_command();
     if let Some(repo) = repo {
         cmd.current_dir(repo);
     }

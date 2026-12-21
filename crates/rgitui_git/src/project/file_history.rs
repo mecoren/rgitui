@@ -44,6 +44,9 @@ pub fn compute_file_history_at(
     let mut args = vec![
         "log".to_string(),
         "--follow".to_string(),
+        "--no-color".to_string(),
+        "--no-ext-diff".to_string(),
+        "--no-textconv".to_string(),
         format!("--format={}", commit_log_format()),
         format!("-{}", limit),
     ];
@@ -53,7 +56,7 @@ pub fn compute_file_history_at(
     args.push("--".to_string());
     args.push(file_str.into_owned());
 
-    let output = super::git_command()
+    let output = super::git_read_command()
         .args(&args)
         .current_dir(repo_path)
         .output()?;

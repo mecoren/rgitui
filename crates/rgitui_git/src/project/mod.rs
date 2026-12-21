@@ -10,6 +10,7 @@ mod content;
 mod diff;
 mod failure;
 mod file_history;
+mod git_cli;
 mod history_cache;
 mod hooks;
 mod identity;
@@ -79,12 +80,27 @@ pub fn git_command() -> Command {
     #[cfg(not(target_os = "windows"))]
     let mut cmd = Command::new("git");
 
-    for change in english_messages_env(std::env::vars_os(), cfg!(windows)) {
+    for change in english_messages_env(std::env::vars_os(), cfg!(windows))
+        .into_iter()
+        .chain(git_cli::base_env_changes())
+    {
         match change {
             EnvChange::Set(key, value) => cmd.env(key, value),
             EnvChange::Remove(key) => cmd.env_remove(key),
         };
     }
+    cmd
+}
+
+/// A `git` command for a read-only query.
+///
+/// In addition to what [`git_command`] does, it disables repository-configured
+/// programs and index write-backs that a read has no business running, and
+/// pins the output formatting callers parse.
+pub(crate) fn git_read_command() -> Command {
+    let mut cmd = git_command();
+    cmd.args(git_cli::READ_ONLY_CONFIG_ARGS);
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
     cmd
 }
 
@@ -1628,7 +1644,7 @@ fn branches_merged_into(
     repo_path: &Path,
     target: git2::Oid,
 ) -> Option<std::collections::HashSet<String>> {
-    let output = git_command()
+    let output = git_read_command()
         .current_dir(repo_path)
         .args([
             "for-each-ref",
@@ -1724,7 +1740,7 @@ fn commit_count_cached(
     if let Some(&count) = caches.graph_answers().counts.get(&head) {
         return Some((head, count));
     }
-    let output = git_command()
+    let output = git_read_command()
         .current_dir(repo_path)
         .args(["rev-list", "--count", &head.to_string()])
         .output()
@@ -1875,7 +1891,7 @@ fn ahead_behind_via_for_each_ref(
     repo_path: &Path,
     repo: &git2::Repository,
 ) -> Vec<(String, git2::Oid, git2::Oid, usize, usize)> {
-    let output = git_command()
+    let output = git_read_command()
         .current_dir(repo_path)
         .args([
             "for-each-ref",

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::types::*;
 
 use super::diff::batch_diff_stats;
-use super::git_command;
+use super::git_read_command;
 use super::history_cache::{self, HistoryToSave};
 use super::watcher::{
     checkout_fingerprint, checkout_git_dir, scan_git_state, GitStateFingerprints,
@@ -1660,7 +1660,7 @@ fn run_commit_log(
     // on. Without it git defaults to commit-date order, which is non-monotonic
     // with topology for rebased/amended/cherry-picked or clock-skewed history
     // and produces dangling lanes and misdrawn merges.
-    let mut log_cmd = git_command();
+    let mut log_cmd = git_read_command();
     log_cmd.current_dir(repo_path).args([
         "log",
         "--branches",
@@ -1982,7 +1982,7 @@ pub(super) fn load_commit_page(
     }
 
     let run_log = |skip: usize, count: usize| -> Result<Vec<CommitInfo>> {
-        let mut cmd = git_command();
+        let mut cmd = git_read_command();
         cmd.current_dir(repo_path).args([
             "log",
             "--branches",

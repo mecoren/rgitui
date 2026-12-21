@@ -42,7 +42,7 @@ impl GitProject {
 /// Run `git grep` in the given repository, reading its output as it arrives
 /// and stopping git once [`MAX_GREP_MATCHES`] matches are in.
 pub fn git_grep(repo_path: &Path, pattern: &str) -> Result<SearchResults> {
-    let mut child = super::git_command()
+    let mut child = super::git_read_command()
         .current_dir(repo_path)
         // `-z` separates path, line number and content with NUL, the one
         // byte neither a path nor a line of text contains. `-I` skips binary

@@ -75,7 +75,7 @@ fn parse_bisect_line(line: &str) -> Option<BisectLogEntry> {
 
 /// Compute bisect log entries from the repository.
 pub fn compute_bisect_log(repo_path: &Path) -> Result<Vec<BisectLogEntry>> {
-    let output = super::git_command()
+    let output = super::git_read_command()
         .current_dir(repo_path)
         .args(["bisect", "log"])
         .output()
@@ -95,7 +95,7 @@ pub fn compute_bisect_log(repo_path: &Path) -> Result<Vec<BisectLogEntry>> {
 
 /// Check if bisect is currently in progress.
 pub fn is_bisect_in_progress(repo_path: &Path) -> bool {
-    let output = super::git_command()
+    let output = super::git_read_command()
         .current_dir(repo_path)
         .args(["bisect", "status"])
         .output();

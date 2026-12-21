@@ -238,9 +238,10 @@ fn stash_save_in(
 /// Run `git` with `args` in `repo_path`, failing with what git said when it
 /// does.
 fn run_git(repo_path: &Path, args: &[&str]) -> Result<std::process::Output> {
-    let output = super::git_command()
-        .current_dir(repo_path)
-        .args(args)
+    let mut command = super::git_command();
+    command.current_dir(repo_path);
+    super::git_cli::push_git_args(&mut command, args);
+    let output = command
         .output()
         .with_context(|| format!("Failed to run git {}", args.join(" ")))?;
     if !output.status.success() {
