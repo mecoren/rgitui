@@ -4428,6 +4428,68 @@ impl GitProject {
             })?
         })
     }
+
+    /// Turn one or more resolved conflicts back into unresolved conflicts while
+    /// the merge, rebase, revert or cherry-pick that stopped them is still in
+    /// progress.
+    pub fn revert_conflict_resolutions_at(
+        &mut self,
+        paths: Vec<String>,
+        worktree_path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        log::info!("revert_conflict_resolutions: paths={paths:?}");
+        let worktree_path = worktree_path.to_path_buf();
+        let refresh = self.operation_refresh(&worktree_path);
+        let branch_name = self.head_branch_at(&worktree_path);
+        let operation_id = self.begin_operation(
+            GitOperationKind::ResolveConflict,
+            msg!("git.revert_resolved.running"),
+            None,
+            branch_name.clone(),
+            cx,
+        );
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result: anyhow::Result<RefreshData> = cx
+                .background_executor()
+                .spawn(async move {
+                    super::conflict_undo::revert_conflict_resolutions_in(&worktree_path, &paths)?;
+                    refresh.gather()
+                })
+                .await;
+
+            cx.update(|cx| {
+                this.update(cx, |this, cx| {
+                    match result {
+                        Ok(data) => {
+                            this.apply_operation_refresh(data, cx);
+                            this.complete_op(
+                                operation_id,
+                                GitOperationKind::ResolveConflict,
+                                msg!("git.revert_resolved.done"),
+                                (None, None, branch_name.clone()),
+                                cx,
+                            );
+                            cx.emit(GitProjectEvent::RepositoryChanged);
+                            cx.emit(GitProjectEvent::StatusChanged);
+                        }
+                        Err(e) => {
+                            this.fail_op(
+                                operation_id,
+                                GitOperationKind::ResolveConflict,
+                                msg!("git.revert_resolved.failed"),
+                                error_message(&e),
+                                (None, branch_name.clone(), false),
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                    Ok(())
+                })
+            })?
+        })
+    }
 }
 
 enum ConflictResolutionInput {
@@ -5056,7 +5118,7 @@ fn regular_worktree_mode(
     Ok(fallback_mode)
 }
 
-fn ensure_repo_relative_path(path: &Path) -> Result<()> {
+pub(super) fn ensure_repo_relative_path(path: &Path) -> Result<()> {
     use std::path::Component;
     if path.as_os_str().is_empty()
         || path.is_absolute()

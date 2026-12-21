@@ -97,6 +97,8 @@ pub enum SidebarEvent {
     DiscardFile(String),
     /// Open the rename dialog for a working-tree file.
     FileRenameRequested(String),
+    /// Turn a resolved conflict back into an unresolved one.
+    RevertConflictResolution(String),
     /// Move a working-tree file to the rollback area.
     FileDelete(String),
     /// Discard every file under a directory row of the unstaged list.
@@ -431,6 +433,9 @@ pub struct Sidebar {
     worktrees: Rc<Vec<WorktreeInfo>>,
     staged: Rc<Vec<FileStatus>>,
     unstaged: Rc<Vec<FileStatus>>,
+    /// Paths whose conflict was resolved during the operation in progress and
+    /// can still be turned back into a conflict.
+    resolved_conflicts: Rc<HashSet<String>>,
     selected_file: Option<(String, bool)>,
     /// Currently selected stash index (persists after click for visual highlight).
     selected_stash: Option<usize>,
@@ -647,6 +652,7 @@ impl Sidebar {
             worktrees: Rc::default(),
             staged: Rc::default(),
             unstaged: Rc::default(),
+            resolved_conflicts: Rc::default(),
             selected_file: None,
             selected_stash: None,
             selected_tag: None,
@@ -1406,6 +1412,15 @@ impl Sidebar {
         self.remotes = Rc::new(remotes);
         self.rebuild_nav_items();
 
+        cx.notify();
+    }
+
+    pub fn update_resolved_conflicts(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let paths: HashSet<String> = paths.into_iter().collect();
+        if *self.resolved_conflicts == paths {
+            return;
+        }
+        self.resolved_conflicts = Rc::new(paths);
         cx.notify();
     }
 
@@ -2397,6 +2412,7 @@ enum RowMenuTarget {
         conflicted: bool,
         can_rename: bool,
         can_delete: bool,
+        revert_conflict: bool,
     },
 }
 
@@ -2603,8 +2619,16 @@ impl RowMenuTarget {
                 conflicted,
                 can_rename,
                 can_delete,
+                revert_conflict,
             } => {
                 let mut items = Vec::new();
+                if *revert_conflict {
+                    items.push(RowMenuItem::new(
+                        IconName::Undo,
+                        t!("sidebar.file_revert_conflict_resolution"),
+                        SidebarEvent::RevertConflictResolution(path.clone()),
+                    ));
+                }
                 if *can_rename && !*staged && !*conflicted {
                     items.push(RowMenuItem::new(
                         IconName::Edit,
@@ -4599,6 +4623,7 @@ impl Sidebar {
             show_line_stats,
             style,
             selected_file: self.selected_file.clone(),
+            resolved_conflicts: self.resolved_conflicts.clone(),
             sidebar: sidebar.clone(),
         };
         let list_id = if staged {
@@ -4808,6 +4833,7 @@ struct FileRowContext {
     show_line_stats: bool,
     style: RowStyle,
     selected_file: Option<(String, bool)>,
+    resolved_conflicts: Rc<HashSet<String>>,
     sidebar: WeakEntity<Sidebar>,
 }
 
@@ -4825,9 +4851,11 @@ impl FileRowContext {
             show_line_stats,
             style,
             ref selected_file,
+            ref resolved_conflicts,
             ref sidebar,
         } = *self;
         let path = file.path.display().to_string();
+        let revert_conflict = resolved_conflicts.contains(&path);
         let file_name: SharedString = file
             .path
             .file_name()
@@ -4892,6 +4920,7 @@ impl FileRowContext {
                                     conflicted,
                                     can_rename,
                                     can_delete,
+                                    revert_conflict,
                                 },
                                 event.position,
                                 cx,
@@ -5533,12 +5562,31 @@ mod tests {
                 conflicted,
                 can_rename,
                 can_delete: true,
+                revert_conflict: false,
             }
             .items()
         };
         assert_eq!(menu(false, false, true).len(), 2);
         assert_eq!(menu(true, false, false).len(), 1);
         assert!(menu(false, true, false).is_empty());
+    }
+
+    #[test]
+    fn a_resolved_conflict_file_offers_reverting_the_resolution() {
+        let items = RowMenuTarget::File {
+            path: "a.txt".to_string(),
+            staged: true,
+            conflicted: false,
+            can_rename: false,
+            can_delete: true,
+            revert_conflict: true,
+        }
+        .items();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0].as_ref().map(|item| &item.event),
+            Some(&SidebarEvent::RevertConflictResolution("a.txt".to_string()))
+        );
     }
 
     #[test]

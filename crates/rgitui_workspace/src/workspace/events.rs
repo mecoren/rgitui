@@ -288,6 +288,39 @@ pub(super) fn update_sidebar_for_active_worktree(
     });
     update_commit_panel_for_active_worktree(workspace, cx);
     update_toolbar_for_active_worktree(workspace, cx);
+    refresh_resolved_conflicts(workspace, cx);
+}
+
+/// Query the checkout in view for resolved conflicts that Git can still turn
+/// back into unresolved ones, and hand the paths to the sidebar.
+pub(super) fn refresh_resolved_conflicts(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let Some(tab) = workspace.tabs.get(workspace.active_tab) else {
+        return;
+    };
+    let sidebar = tab.sidebar.downgrade();
+    let worktree_path = workspace.effective_worktree_path(cx);
+    let expected_path = worktree_path.clone();
+    cx.spawn(async move |this, cx| {
+        let result = cx
+            .background_executor()
+            .spawn(async move { rgitui_git::resolved_conflict_paths_at(&worktree_path) })
+            .await;
+        cx.update(|cx| {
+            this.update(cx, |this, cx| {
+                if this.effective_worktree_path(cx) != expected_path {
+                    return;
+                }
+                let paths = result.unwrap_or_default();
+                sidebar
+                    .update(cx, |sidebar, cx| {
+                        sidebar.update_resolved_conflicts(paths, cx);
+                    })
+                    .ok();
+            })
+            .ok();
+        });
+    })
+    .detach();
 }
 
 pub(super) fn subscribe_interactive_rebase(
@@ -1429,6 +1462,7 @@ pub(super) fn subscribe_project(cx: &mut Context<Workspace>, subs: ProjectSubscr
                     s.update_stashes(stashes, cx);
                     s.update_worktrees(worktrees_for_sidebar, cx);
                 });
+                refresh_resolved_conflicts(this, cx);
 
                 // The palette filters against a cached context, and a refresh is
                 // what moves the state it reads: stashes, changes, remotes and
@@ -1905,6 +1939,19 @@ pub(super) fn subscribe_sidebar(
                 this.dialogs
                     .file_rename_dialog
                     .update(cx, |dialog, cx| dialog.show_visible(path, cx));
+            }
+            SidebarEvent::RevertConflictResolution(path) => {
+                let path = path.clone();
+                let Some(tab) = this.tabs.get(this.active_tab) else {
+                    return;
+                };
+                let project = tab.project.clone();
+                let worktree_path = this.effective_worktree_path(cx);
+                project.update(cx, |project, cx| {
+                    project
+                        .revert_conflict_resolutions_at(vec![path], &worktree_path, cx)
+                        .detach();
+                });
             }
             SidebarEvent::FileDelete(path) => {
                 let relative = PathBuf::from(path);

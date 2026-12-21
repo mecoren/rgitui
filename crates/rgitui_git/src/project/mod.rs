@@ -6,6 +6,7 @@ mod blame;
 mod cancel;
 #[cfg(feature = "perf")]
 mod census;
+mod conflict_undo;
 mod content;
 mod diff;
 mod failure;
@@ -161,6 +162,9 @@ fn english_messages_env(
 
 pub use bisect::{compute_bisect_log, is_bisect_in_progress, BisectDecision, BisectLogEntry};
 pub use blame::{compute_blame, BlameEntry, BlameLine};
+pub use conflict_undo::{
+    resolved_conflict_paths_at, resolved_conflicts_at, ResolvedConflict, ResolvedStage,
+};
 pub use content::{is_binary, read_file_versions, FileRevision, FileVersion, FileVersions};
 pub use diff::{
     compute_commit_diff, compute_file_diff, compute_stash_diff, compute_three_way_conflict_diff,
