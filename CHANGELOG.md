@@ -1,5 +1,64 @@
 ## [Unreleased]
 
+## [0.6.11] - 2026-12-21
+
+A history and branch-management release. A diff selection can show the commits
+that changed it, cherry-picking handles several commits in order, sidebar
+branches update from upstream, pushes check the remote first, and the repository
+tab strip gains a hidden-tabs menu and a multi-row option.
+
+### Added
+
+- **History for selected lines.** Selecting lines in a working-tree diff and
+  choosing *History for Selection* from the context menu (or the command
+  palette) opens a *Selection* bottom panel listing the commits that changed
+  those lines, with the *Before* and *After* versions of the range. Lines added
+  locally report that they have no committed history yet.
+- **Batch cherry-pick selected commits.** Select several non-merge commits in
+  the commit graph and choose *Cherry-pick selected commits* to apply them in
+  order. A conflict pauses the batch and shows how many commits remain;
+  Continue or Abort finishes or restores the branch.
+- **Update Branch in the branch menu.** Local branches that track a remote offer
+  *Update Branch* in the sidebar context menu. The checked-out branch updates
+  through the normal pull path; any other branch is fetched and fast-forwarded
+  in place without checking it out, including when it is checked out in another
+  worktree. Diverged branches report a clear error instead of rewriting history.
+- **Stash changes of a single file.** File rows in the sidebar offer *Stash
+  Changes in File*, which stashes only that file (untracked files included);
+  conflicted files are rejected with a message to resolve them first.
+- **Revert a resolved conflict.** During a merge, rebase, revert or cherry-pick,
+  a file whose conflict was resolved but not yet committed offers *Revert
+  Conflict Resolution*, restoring it to the conflicted state.
+- **Push preflight and confirmations.** Before pushing, the remote branch is
+  checked with a read-only `ls-remote` (without proxy settings). When the branch
+  has diverged the app asks to confirm a force-push with lease; when the remote
+  has commits the local branch does not, it asks to fetch first.
+- **Hidden tabs menu and multi-row tabs.** When repository tabs are clipped, a
+  dropdown at the right end of the tab strip lists the hidden tabs and switches
+  to the picked one. A new *Settings → General → Show Tabs in One Row* switch
+  (on by default) keeps the single-row strip; turn it off to wrap tabs onto
+  multiple rows.
+- **Jump to the neighbouring file at the edge of the change list.** Next or
+  previous change at the start or end of a multi-file diff shows a hint strip
+  under the diff header; pressing again switches to the adjacent file with the
+  cursor on its first (or last) change. Single-file diffs keep wrapping inside
+  the file.
+
+### Fixed
+
+- **Tags sort in natural version order.** `v1.4.2` now sorts before `v1.4.10`
+  in the sidebar and the ref snapshot.
+- **Renaming a tracked file keeps staged content.** The stage-0 index entry
+  moves with the working-tree rename so staged changes stay staged and
+  case-only renames update the index spelling. Conflicted, skip-worktree,
+  assume-unchanged, intent-to-add entries and existing target entries are left
+  alone, and a failed index write rolls the rename back.
+- **Git commands handle awkward paths and inherited settings.** Arguments are
+  quoted for Windows MSYS globbing, long path lists are passed literally in
+  batches, read-only queries skip hooks, fsmonitor, external diff and index
+  write-backs, and inherited `GIT_*` redirections are cleared with
+  non-interactive defaults.
+
 ## [0.6.10] - 2026-12-20
 
 A proxy-control release. Proxy use is now opt-in per workspace, repository and
