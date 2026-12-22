@@ -1233,10 +1233,20 @@ fn operation_output_title(project_name: &str, summary: &str) -> SharedString {
 }
 
 /// The name a background-task row or report shows for its operation: a clone
-/// is named after the last segment of its remote URL, everything else after
-/// the repository it ran in.
+/// is named after the folder it was cloned into (the user may have renamed
+/// it, e.g. a mirror or fork), falling back to the last segment of its remote
+/// URL; everything else after the repository it ran in.
 fn operation_project_name(project_name: &str, update: &GitOperationUpdate) -> String {
     if update.kind == GitOperationKind::Clone {
+        if let Some(name) = update
+            .worktree_path
+            .as_deref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+        {
+            return name.to_string();
+        }
         if let Some(name) = update.remote_name.as_deref().and_then(repo_name_from_url) {
             return name;
         }
@@ -1292,6 +1302,20 @@ mod tests {
             progress: None,
             failure: None,
         }
+    }
+
+    #[test]
+    fn a_clone_is_named_after_its_destination_folder() {
+        let mut update = operation_update(
+            GitOperationKind::Clone,
+            Some("git@github.com:Koimsure/c001apk.git"),
+        );
+        update.worktree_path = Some(r"C:\Develop\project\00_AI\refproj\Arke".into());
+        assert_eq!(
+            operation_project_name("rgitui", &update),
+            "Arke",
+            "the destination folder the user chose wins over the remote URL"
+        );
     }
 
     #[test]
